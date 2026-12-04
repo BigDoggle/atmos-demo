@@ -26,6 +26,7 @@ services:
       WORKBENCH_ORIGIN: ${WORKBENCH_ORIGIN:-http://localhost:18080}
       PREVIEW_ORIGIN: ${PREVIEW_ORIGIN:-http://localhost:18081}
       DATABASE_PATH: /data/workbench.sqlite3
+      DEPLOY_REVISION: ${DEPLOY_REVISION:-local}
     volumes:
       - workbench:/data
     healthcheck:

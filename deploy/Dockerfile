@@ -6,5 +6,6 @@ COPY web/ ./
 RUN npm run build
 
 FROM caddy:2-alpine
+LABEL org.opencontainers.image.source="https://github.com/BigDoggle/atmos-demo"
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY --from=build /work/dist /srv

@@ -1,0 +1,66 @@
+name: Build and verify images
+
+on:
+  workflow_call:
+    inputs:
+      publish:
+        required: true
+        type: boolean
+    outputs:
+      gateway:
+        value: ${{ jobs.verify.outputs.gateway }}
+      api:
+        value: ${{ jobs.verify.outputs.api }}
+      agent:
+        value: ${{ jobs.verify.outputs.agent }}
+
+jobs:
+  verify:
+    name: Build and browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      gateway: ${{ steps.push.outputs.gateway }}
+      api: ${{ steps.push.outputs.api }}
+      agent: ${{ steps.push.outputs.agent }}
+    env:
+      DEPLOY_REVISION: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and start all three services
+        run: |
+          bash -n deploy/release.sh
+          docker compose config --quiet
+          docker compose build
+          docker compose up -d --no-build --wait --wait-timeout 120
+      - name: Check runtime, shared messages, and isolated previews
+        run: |
+          curl -fsS http://localhost:18080/api/health | jq -e --arg sha "$GITHUB_SHA" '.revision == $sha and .storage == "sqlite"'
+          curl -fsS http://localhost:18080/api/runtime | jq -e '.status == "ready" and .key_configured == false'
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install -q playwright==1.58.0
+          "$RUNNER_TEMP/browser/bin/python" checks/browser.py http://localhost:18080 --chrome "$(command -v google-chrome)" --write-message "CI 同步验证"
+          docker compose restart api
+          curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://localhost:18080/api/project |
+            jq -e 'any(.messages[]; .text == "CI 同步验证")'
+      - name: Publish tested images to GHCR
+        id: push
+        if: inputs.publish
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          for service in gateway api agent; do
+            repository="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
+            image="$repository:$GITHUB_SHA"
+            docker tag "atmos-demo-$service" "$image"
+            docker push "$image"
+            digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
+              awk -F@ -v repo="$repository" '$1 == repo {print $2; exit}')
+            [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "$service=$digest" >> "$GITHUB_OUTPUT"
+          done

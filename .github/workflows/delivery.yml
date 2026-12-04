@@ -1,0 +1,66 @@
+name: CI and production delivery
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/images.yml
+    with:
+      publish: false
+
+  main:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/images.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      publish: true
+
+  deploy:
+    name: Deploy to Hong Kong ECS
+    needs: main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: ${{ vars.WORKBENCH_ORIGIN }}
+    concurrency:
+      group: atmos-production
+      cancel-in-progress: false
+    permissions:
+      packages: read
+    steps:
+      - name: Release the tested image digests over SSH
+        shell: bash
+        env:
+          DEPLOY_KEY: ${{ secrets.ATMOS_DEPLOY_KEY }}
+          HOST_KEYS: ${{ vars.SSH_KNOWN_HOSTS }}
+          ECS_HOST: ${{ vars.SSH_HOST }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          GATEWAY: ${{ needs.main.outputs.gateway }}
+          API: ${{ needs.main.outputs.api }}
+          AGENT: ${{ needs.main.outputs.agent }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf -- "$keydir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$keydir/key"
+          printf '%s\n' "$HOST_KEYS" > "$keydir/hosts"
+          unset DEPLOY_KEY
+          # stdin 只传本次作业的仓库读取令牌，服务器从已验证的 SSH 连接读取。
+          printf '%s\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" |
+            ssh -T -i "$keydir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$keydir/hosts" \
+              -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+              "atmos-deploy@$ECS_HOST" "deploy $GITHUB_SHA $GATEWAY $API $AGENT"

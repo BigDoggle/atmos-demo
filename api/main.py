@@ -59,7 +59,7 @@ class NewMessage(BaseModel):
 def health():
     with closing(connect()) as db:
         db.execute("SELECT 1 FROM messages LIMIT 1").fetchall()
-    return {"status": "ok", "storage": "sqlite"}
+    return {"status": "ok", "storage": "sqlite", "revision": os.getenv("DEPLOY_REVISION", "local")}
 
 
 @app.get("/api/runtime")

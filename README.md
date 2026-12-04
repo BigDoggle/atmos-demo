@@ -26,7 +26,17 @@ docker compose up -d
 docker compose ps
 ```
 
-Caddy 在公网模式申请并续期证书。API、SQLite 与 Agent 运行时仅通过 Compose 内网通信，公开预览只提供静态资源。升级可在同一目录签出目标提交，重新构建并启动，各命名卷保留原数据。
+Caddy 在公网模式申请并续期证书。API、SQLite 与 Agent 运行时仅通过 Compose 内网通信，公开预览只提供静态资源。
+
+### GitHub Actions 自动发布
+
+PR 会构建三个服务，并在临时 SQLite 数据库上验证双端消息同步、重启恢复及独立预览。推送 `main` 还会将通过测试的镜像推送到 GHCR，再通过 SSH 通知香港 ECS 拉取本次构建的三个镜像摘要。可在 [Actions](https://github.com/BigDoggle/atmos-demo/actions/workflows/delivery.yml) 查看每次发布，也可以手动重跑当前 `main`。
+
+服务器串行切换版本，跳过已被新提交取代的任务。发布会检查正式 SQLite、Pi、独立预览和 HTTPS 返回的提交号。若切换后检查失败，会用之前记录的 Compose 配置和镜像恢复服务。SQLite、Pi 数据和证书使用原有命名卷；镜像回退不回滚业务数据。查询当前线上提交可访问 [健康接口](https://atmos.47-238-236-186.sslip.io/api/health) 的 `revision`。
+
+生产环境设置位于 GitHub 的 `production` Environment，部署分支为 `main`。专用密钥保存在 `ATMOS_DEPLOY_KEY`，`SSH_HOST`、`SSH_KNOWN_HOSTS` 和 `WORKBENCH_ORIGIN` 是环境变量。SSH 主机公钥通过已认证的 Workbench 通道核对。ECS 上的 `atmos-deploy` 用户只能调用项目发布入口；拉取镜像使用当次作业的只读令牌。DeepSeek 密钥由服务器的 `/opt/atmos-demo/.env` 提供。
+
+首次接入时，管理员在可信检出的根目录运行 `bash deploy/setup-ssh.sh < 部署公钥.pub`。修改主机发布脚本后也通过管理通道重新安装。生产版本记录保存在 `/var/lib/atmos-demo/deploy/`。日常检查可以在 Workbench 中运行 `cd /opt/atmos-demo && docker compose ps`。
 
 ## 连通性验证
 
