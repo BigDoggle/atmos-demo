@@ -1,0 +1,55 @@
+name: atmos-demo
+services:
+  gateway:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    ports:
+      - "${HTTP_BIND:-127.0.0.1:18080}:80"
+      - "${HTTPS_BIND:-127.0.0.1:18443}:443"
+      - "127.0.0.1:${LOCAL_PREVIEW_PORT:-18081}:8081"
+    environment:
+      WORKBENCH_SITE: ${WORKBENCH_SITE:-http://:80}
+      PREVIEW_SITE: ${PREVIEW_SITE:-http://:8081}
+      WORKBENCH_ORIGIN: ${WORKBENCH_ORIGIN:-http://localhost:18080}
+    volumes:
+      - certificates:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build: ./api
+    environment:
+      WORKBENCH_ORIGIN: ${WORKBENCH_ORIGIN:-http://localhost:18080}
+      PREVIEW_ORIGIN: ${PREVIEW_ORIGIN:-http://localhost:18081}
+      DATABASE_PATH: /data/workbench.sqlite3
+    volumes:
+      - workbench:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 10s
+      timeout: 4s
+      retries: 8
+    restart: unless-stopped
+
+  agent:
+    build: ./agent
+    environment:
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+    volumes:
+      - agent-memory:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+    restart: unless-stopped
+
+volumes:
+  workbench:
+  agent-memory:
+  certificates:
+  caddy-config:

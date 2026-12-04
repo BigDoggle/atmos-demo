@@ -1,0 +1,299 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  font-family: "Inter", "Microsoft YaHei", system-ui, sans-serif;
+  color: #203331;
+  background: #f6f6f0;
+  font-synthesis: none;
+}
+body {
+  margin: 0;
+}
+button,
+textarea {
+  font: inherit;
+}
+button,
+a {
+  touch-action: manipulation;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+button:focus-visible,
+a:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid #327965;
+  outline-offset: 3px;
+}
+.workbench {
+  max-width: 1320px;
+  margin: auto;
+  padding: 0 clamp(18px, 5vw, 70px) 40px;
+}
+.workbench header,
+.panel-head,
+footer,
+.actions,
+.brand,
+.connection {
+  display: flex;
+  align-items: center;
+}
+.workbench header {
+  height: 74px;
+  justify-content: space-between;
+  border-bottom: 1px solid #d9ddd4;
+}
+.brand {
+  gap: 10px;
+  font-weight: 750;
+  font-size: 23px;
+  letter-spacing: -1px;
+}
+.mark {
+  display: grid;
+  place-items: center;
+  background: #203f37;
+  color: #c3ef93;
+  width: 33px;
+  height: 33px;
+  border-radius: 9px;
+  font: bold 30px Georgia;
+}
+.connection {
+  gap: 7px;
+  font-size: 13px;
+}
+.connection i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #aa8252;
+}
+.connection i.online {
+  background: #487d4c;
+}
+.connection button,
+nav button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.page-title {
+  padding: 36px 0 24px;
+}
+.eyebrow,
+.sample,
+time,
+footer {
+  font:
+    12px "IBM Plex Mono",
+    monospace;
+  letter-spacing: 0.08em;
+  color: #51675c;
+}
+.eyebrow {
+  margin: 0 0 10px;
+}
+.page-title h1,
+.specimen h1 {
+  margin: 0;
+  letter-spacing: -0.05em;
+  font-weight: 650;
+}
+.page-title h1 {
+  font-size: clamp(32px, 4vw, 49px);
+}
+.panels {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.18fr);
+  gap: 16px;
+}
+.panels section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #d8ded3;
+  border-radius: 16px;
+  overflow: hidden;
+}
+h2 {
+  font-size: 17px;
+  margin: 0;
+  padding: 17px 22px;
+}
+.panel-head {
+  justify-content: space-between;
+}
+.panel-head a {
+  font-size: 13px;
+  color: #365c48;
+  margin-right: 20px;
+}
+.feed {
+  min-height: 190px;
+  height: 32vh;
+  overflow: auto;
+  border-block: 1px solid #e7eae3;
+  padding: 10px 22px;
+}
+.empty {
+  padding: 24px 0;
+}
+.empty h3 {
+  font-size: 19px;
+  font-weight: 600;
+}
+.empty p {
+  font-size: 14px;
+  color: #617163;
+}
+.feed article + article {
+  border-top: 1px solid #edf0e9;
+}
+.feed article {
+  padding: 9px 0;
+}
+.feed article p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 7px 0;
+  font-size: 15px;
+}
+form {
+  padding: 16px 20px;
+}
+label {
+  font-size: 13px;
+  font-weight: 600;
+}
+textarea {
+  display: block;
+  width: 100%;
+  border: 1px solid #cdd7c9;
+  border-radius: 8px;
+  padding: 10px;
+  margin: 8px 0;
+  resize: vertical;
+}
+.actions {
+  gap: 8px;
+  justify-content: space-between;
+}
+.actions span {
+  font-size: 12px;
+  color: #9a4b31;
+}
+.actions button,
+.specimen button {
+  background: #264d40;
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 14px;
+}
+iframe {
+  min-height: 330px;
+  width: 100%;
+  border: 0;
+  flex: 1;
+  background: #e9ecdf;
+}
+footer {
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 13px 20px;
+  font-size: 11px;
+  letter-spacing: 0;
+}
+nav {
+  display: none;
+}
+.preview-page {
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 26px;
+  background-color: #e9ecdf;
+  background-image:
+    linear-gradient(#637b5914 1px, transparent 1px),
+    linear-gradient(90deg, #637b5914 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.specimen {
+  background: #f9faed;
+  border: 1px solid #a4b59b;
+  width: min(100%, 310px);
+  padding: 20px 24px 24px;
+  box-shadow: 5px 5px 0 #b4c7a9;
+}
+.ruler {
+  height: 7px;
+  background: repeating-linear-gradient(
+    90deg,
+    #6a7e67 0 1px,
+    transparent 1px 8px
+  );
+  margin-bottom: 19px;
+}
+.specimen h1 {
+  font-size: 25px;
+}
+.specimen output {
+  display: block;
+  font: 64px Georgia;
+  color: #254f37;
+  margin: 3px 0 14px;
+}
+.specimen button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+}
+.sample {
+  font-size: 22px;
+  color: #263e2e;
+}
+@media (max-width: 740px) {
+  .workbench header {
+    height: 58px;
+  }
+  .page-title {
+    padding: 23px 0 16px;
+  }
+  nav {
+    display: flex;
+    gap: 5px;
+    margin-bottom: 12px;
+  }
+  nav button {
+    border-radius: 7px;
+    padding: 8px 12px;
+  }
+  nav [aria-pressed="true"] {
+    background: #dbe7d5;
+  }
+  .panels {
+    display: block;
+  }
+  .panels section:not(.selected) {
+    display: none;
+  }
+  .feed {
+    height: 34vh;
+  }
+  .preview-page {
+    padding: 18px;
+  }
+  iframe {
+    min-height: 390px;
+  }
+}

@@ -1,0 +1,36 @@
+{$WORKBENCH_SITE:http://:80} {
+    root * /srv
+    header X-Content-Type-Options nosniff
+    header Referrer-Policy strict-origin-when-cross-origin
+    handle /api/* {
+        reverse_proxy api:8000 {
+            flush_interval -1
+        }
+    }
+    handle /preview.html {
+        respond 404
+    }
+    handle {
+        try_files {path} /index.html
+        file_server
+    }
+}
+
+{$PREVIEW_SITE:http://:8081} {
+    root * /srv
+    header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors {$WORKBENCH_ORIGIN:http://localhost:18080}; form-action 'none'; base-uri 'none'"
+    header X-Content-Type-Options nosniff
+    handle /assets/* {
+        # 沙箱 iframe 的 Origin 可以是 null，这里只开放公开静态资源。
+        header Access-Control-Allow-Origin "*"
+        file_server
+    }
+    @entry path / /preview.html
+    handle @entry {
+        rewrite * /preview.html
+        file_server
+    }
+    handle {
+        respond 404
+    }
+}
