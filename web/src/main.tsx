@@ -48,12 +48,13 @@ import {
 import {
   AssetsPanel,
   CodePanel,
-  HistoryPanel,
   Overview,
 } from "./WorkspaceViews";
+import { ConfirmRestore, HistoryPanel, useVersionList, VersionDetails, type VersionRow } from "./HistoryPanel";
+import { useVersionEditor, type Snapshot } from "./useVersionEditor";
 import { ChatTimeline } from "./ChatTimeline";
 import { TaskCard, taskStatus } from "./TaskCard";
-import { useSharedProject } from "./useSharedProject";
+import { useSharedProject, type Message } from "./useSharedProject";
 import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
 import {
   Avatar,
@@ -132,6 +133,31 @@ export function Workbench() {
   const [home, setHome] = useState(false);
   const [chat, setChat] = useState(true);
   const [history, setHistory] = useState(false);
+  const [historical,setHistorical] = useState<Snapshot|null>(null);
+  const [contextMessages,setContextMessages] = useState<Message[]|null>(null);
+  const [chatAnchor,setChatAnchor] = useState<number|null>(null);
+  const [detailId,setDetailId] = useState<number|null>(null);
+  const [restoreTarget,setRestoreTarget] = useState<{row:VersionRow;current:number;epoch:number}|null>(null);
+  const [loadingVersion,setLoadingVersion] = useState<number|null>(null);
+  const [historyError,setHistoryError] = useState("");
+  const selectionRequest = useRef<AbortController|null>(null);
+  const versionList = useVersionList(project.execution.historyRevision ?? 0,history || project.execution.version>0);
+  const selectedId = historical?.id ?? project.execution.version;
+  const selectedRow = versionList.rows.find(row=>row.id===selectedId);
+  const detailRow = versionList.rows.find(row=>row.id===detailId);
+  useEffect(()=>{
+    if (!historical || !selectedRow || historical.status===selectedRow.status) return;
+    const controller=new AbortController();
+    // 查看正在构建的历史源码时，也能收到该版本随后产生的产物或报错。
+    fetch("/api/versions/"+historical.id+"?details=false",{signal:controller.signal}).then(async r=>{
+      if (!r.ok) return;
+      const snapshot:Snapshot=await r.json();
+      if (!controller.signal.aborted) setHistorical(snapshot);
+    }).catch(()=>{});
+    return ()=>controller.abort();
+  },[historical,selectedRow]);
+  const editor = useVersionEditor(project.execution.version,project.execution.epoch ?? 0,
+    project.execution.historyRevision ?? 0,project.historyReady && view === "code" && !historical,project.updateHead);
   const [mobileWork, setMobileWork] = useState(false);
   const [earlyPreview] = useState(() => import.meta.env.SSR ? "" :
     document.querySelector(".preview-stage iframe")?.getAttribute("src") || "");
@@ -163,6 +189,16 @@ export function Workbench() {
   const stage = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
+
+  useEffect(()=>{
+    if (chatAnchor===null || !feed.current?.clientHeight) return;
+    // 手机选版先显示作品，等对话面板再次可见，再定位到交付卡。
+    const frame=requestAnimationFrame(()=>{
+      const target=timeline.current?.querySelector('[data-chat-version="'+chatAnchor+'"]');
+      if (target) {target.scrollIntoView({block:"center"});setChatAnchor(null);}
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[chatAnchor,mobileWork,viewportWidth,contextMessages,project.items]);
 
   function syncMentionScroll() {
     if (input.current && mirror.current)
@@ -217,7 +253,8 @@ export function Workbench() {
   useEffect(() => {
     const list = timeline.current;
     const container = feed.current;
-    if (!list || !container) return;
+    // 阅读历史时由版本卡定位；手机重新显示聊天触发的 resize 不能把它拉回最新消息。
+    if (!list || !container || historical) return;
     let previousBottom = 0;
     // 读取实际位置，避免新消息先于 scroll 事件到达时抢走读者的位置。
     const observer = new ResizeObserver(() => {
@@ -230,8 +267,26 @@ export function Workbench() {
     observer.observe(list);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [project.historyReady, home, chat, history]);
+  }, [project.historyReady, home, chat, historical?.id]);
+  useEffect(() => {
+    const el=feed.current;
+    if (!el) return;
+    let until=0, timer=0;
+    const arm=()=>{until=performance.now()+800;};
+    const show=()=>{
+      if (performance.now()>until) return;
+      arm();
+      el.classList.add("scrolling");
+      clearTimeout(timer);
+      timer=window.setTimeout(()=>el.classList.remove("scrolling"),700);
+    };
+    const events=["wheel","touchmove","pointerdown","keydown"];
+    events.forEach(name=>el.addEventListener(name,arm,{passive:true}));
+    el.addEventListener("scroll",show,{passive:true});
+    return ()=>{clearTimeout(timer);events.forEach(name=>el.removeEventListener(name,arm));el.removeEventListener("scroll",show);};
+  },[home,history,chat]);
   function pick(next: View) {
+    if (view === "code" && next !== "code" && editor.dirty && !editor.conflict) void editor.flush();
     if (next === "preview") setPreviewOpened(true);
     setView(next);
     setHome(false);
@@ -289,12 +344,66 @@ export function Workbench() {
     } else if (popup === "mentions") setPopup(null);
   }
   function openHistory() {
+    setHistoryError("");
+    if (editor.dirty && !editor.conflict) void editor.flush();
     setHistory(true);
     setHome(false);
-    setChat(true);
-    setMobileWork(false);
     setPopup(null);
     setNav(false);
+  }
+  function closeHistory() {
+    selectionRequest.current?.abort();
+    setLoadingVersion(null);setHistory(false);
+  }
+  function exitHistorical() {
+    closeHistory();setHistorical(null);setContextMessages(null);setChatAnchor(null);
+    requestAnimationFrame(()=>{if (feed.current) feed.current.scrollTop=feed.current.scrollHeight;});
+  }
+  async function inspectVersion(id:number, next?:"code"|"preview") {
+    selectionRequest.current?.abort();
+    const controller = new AbortController();
+    selectionRequest.current = controller;
+    setLoadingVersion(id);setHistoryError("");
+    try {
+      const needsContext = !project.items.some(m=>m.kind==="version" && m.version===id);
+      const [source,context] = await Promise.all([
+        fetch("/api/versions/"+id+"?details=false",{signal:controller.signal}),
+        needsContext ? fetch("/api/versions/"+id+"/conversation",{signal:controller.signal}):null
+      ]);
+      if (!source.ok || (context && !context.ok)) throw Error();
+      const snapshot:Snapshot=await source.json();
+      const messages:Message[]|null=context ? await context.json():null;
+      if (controller.signal.aborted) return;
+      setHistorical(id===project.execution.version ? null:snapshot);
+      setContextMessages(messages?.length && id!==project.execution.version ? messages:null);
+      setHistory(false);setDetailId(null);setChat(true);pick(next ?? (snapshot.status==="built"?"preview":"code"));
+      setChatAnchor(id);
+    } catch {if (!controller.signal.aborted) {setHistoryError("版本读取失败，请再试一次");setHistory(true);}}
+    finally {if (!controller.signal.aborted) setLoadingVersion(null);}
+  }
+  function confirmRestore(row:VersionRow) {
+    setRestoreTarget({row,current:project.execution.version,epoch:project.execution.epoch ?? 0});
+  }
+  async function restoreVersion(version:number) {
+    if (!restoreTarget) return "请重新选择要恢复的版本";
+    let head={version:restoreTarget.current,epoch:restoreTarget.epoch};
+    const pending=editor.dirty;
+    if (!await editor.flush()) {
+      exitHistorical();setRestoreTarget(null);pick("code");
+      return "请先处理当前代码的保存问题";
+    }
+    try {
+      if (pending) {
+        const latest = await fetch("/api/versions/head",{cache:"no-store"});
+        if (!latest.ok) throw Error();
+        head = await latest.json();
+      }
+      const response=await fetch("/api/versions/"+version+"/restore",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({operation_id:crypto.randomUUID(),current:head.version,epoch:head.epoch})});
+      const result=await response.json();
+      if (!response.ok) return result.detail || "恢复失败";
+      project.updateHead(result);exitHistorical();setDetailId(null);return "";
+    } catch {return "恢复结果未确认，请检查当前版本";}
   }
   function resize(x: number) {
     const rect = stage.current?.getBoundingClientRect();
@@ -307,6 +416,7 @@ export function Workbench() {
   }
   async function send(e: FormEvent) {
     if (home && project.draft.trim()) enterProject();
+    if (historical && project.draft.trim()) exitHistorical();
     if (feed.current && project.draft.trim()) feed.current.scrollTop = feed.current.scrollHeight;
     setPopup(null);
     await project.submit(e, team);
@@ -324,20 +434,11 @@ export function Workbench() {
       setCopyHint("请选中上方链接复制");
     }
   }
-  function connection() {
-    return (
-      <span className="connection" role="status">
-        <i data-online={project.sync === "已同步"} />
-        {project.sync}
-        {project.sync === "连接失败" && (
-          <button onClick={project.retryConnection}>重试</button>
-        )}
-      </span>
-    );
-  }
   function composer() {
     return (
       <form className="composer" onSubmit={send} ref={form}>
+        {historical && !home && <div className="viewing-version"><History size={14}/>正在查看版本 {historical.id}
+          <button type="button" onClick={exitHistorical}>返回当前版本</button></div>}
         {project.error && (
           <div role="alert" className="error">
             {project.error}
@@ -537,7 +638,11 @@ export function Workbench() {
   const layoutStyle = width
     ? ({ "--chat-width": width + "px" } as CSSProperties)
     : undefined;
-  const previewUrl = (previewOpened ? project.preview : "") || earlyPreview;
+  const canPreview = historical ? historical.status === "built" :
+    project.execution.version === 0 || project.execution.previewVersion > 0;
+  const externalPreview = historical && project.preview
+    ? new URL("/v/"+historical.id+"/index.html",project.preview).href : project.preview;
+  const previewUrl = (historical || previewOpened ? externalPreview : "") || earlyPreview;
   return (
     <main
       className={
@@ -611,6 +716,7 @@ export function Workbench() {
                 }}
               />
               <span className="spacer desktop-only" />
+              {historical && <button className="history-return desktop-only" title="返回当前版本" aria-label="返回当前版本" onClick={exitHistorical}><ArrowLeft size={14}/> v{historical.id}</button>}
               <IconButton
                 icon={History}
                 label="历史记录"
@@ -631,10 +737,6 @@ export function Workbench() {
                 onClick={() => pick("preview")}
               />
             </header>
-            {history ? (
-              <HistoryPanel version={project.execution.version} close={() => setHistory(false)} />
-            ) : (
-              <>
                 <div className="chat-scroll-area">
                 {task && (
                   <div className="task-wrap">
@@ -685,6 +787,8 @@ export function Workbench() {
                 <div
                   className="feed"
                   ref={feed}
+                  tabIndex={0}
+                  data-sync={project.sync}
                   aria-live="polite"
                   aria-busy={!project.historyReady && project.sync !== "连接失败"}
                 >
@@ -701,7 +805,8 @@ export function Workbench() {
                     )
                   ) : (<>
                     <div className="timeline-content" ref={timeline}>
-                      <ChatTimeline messages={project.items} execution={project.execution} openTask={setSelectedTask} />
+                      <ChatTimeline messages={contextMessages ?? project.items} execution={project.execution} openTask={setSelectedTask} openVersion={inspectVersion}
+                        versions={versionList.rows} selected={selectedId}/>
                     </div>
                     {!project.items.length && !project.execution.active && <div className="chat-empty">
                       <Mark />
@@ -722,14 +827,8 @@ export function Workbench() {
                     <summary>待发送队列（{project.execution.queue.length}）</summary>
                     <ol>{project.execution.queue.map(q=><li key={q.id}><MentionText text={q.text} /></li>)}</ol>
                   </details>}
-                  <div className="connection-strip">
-                    {connection()}
-                    <button onClick={() => pick("overview")}>项目概览</button>
-                  </div>
                   {composer()}
                 </div>
-              </>
-            )}
           </section>
           {chat && (
             <div
@@ -818,9 +917,9 @@ export function Workbench() {
                             <RefreshCw />
                             重新加载预览
                           </button>
-                          {project.preview && (
+                          {canPreview && externalPreview && (
                             <a
-                              href={project.preview}
+                              href={externalPreview}
                               target="_blank"
                               rel="noreferrer"
                               onClick={() => setPopup(null)}
@@ -871,10 +970,10 @@ export function Workbench() {
                       </div>
                     )}
                   </div>
-                  {project.preview && (
+                  {canPreview && externalPreview && (
                     <a
                       className="icon-button"
-                      href={project.preview}
+                      href={externalPreview}
                       aria-label="在浏览器中打开预览"
                       title="在浏览器中打开预览"
                       target="_blank"
@@ -891,6 +990,10 @@ export function Workbench() {
                 </div>
               )}
               <div className="project-actions">
+                {historical && selectedRow ? <>
+                  <button className="pill" aria-label="结束历史预览" onClick={exitHistorical}><ArrowLeft size={14}/><span>返回当前</span></button>
+                  {historical.id!==project.execution.version && <button className="pill primary" onClick={()=>confirmRestore(selectedRow)}>恢复到此版本</button>}
+                </> : <>
                 <div className="anchor" data-popup>
                   <button
                     className="member-stack"
@@ -925,17 +1028,21 @@ export function Workbench() {
                 >
                   发布
                 </button>
+                </>}
               </div>
             </header>
             <div className="canvas">
+              {historical && (view==="preview" || view==="code") && <div className="history-context">
+                正在查看 V{historical.id} · 项目当前 V{project.execution.version}
+                <button onClick={()=>setDetailId(historical.id)}>版本详情</button></div>}
               <div
                 hidden={view !== "preview"}
                 className={"preview-holder " + (phone ? "phone" : "")}
               >
-                {project.execution.version > 0 && <div className="version-strip">
-                  当前源码 V{project.execution.version} · {project.execution.previewVersion ? "预览 V"+project.execution.previewVersion : "尚无可运行预览"}
+                {!historical && project.execution.version > 0 && <div className="version-strip">
+                  当前源码 V{project.execution.version} · {project.execution.previewVersion ? "预览 V"+project.execution.previewVersion : "尚无可运行预览"} · {project.execution.reviewVersion ? "验收记录 V"+project.execution.reviewVersion:"尚未验收"}
                 </div>}
-                {project.execution.version > 0 && !project.execution.previewVersion ? <div className="center-empty">等待成功构建</div> : <PreviewPanel
+                {!canPreview ? <div className="center-empty">此版尚无可运行产物，请查看源码或历史记录</div> : <PreviewPanel
                   key={previewUrl + ":" + reload}
                   url={previewUrl}
                   onRetry={() => setReload((n) => n + 1)}
@@ -952,11 +1059,15 @@ export function Workbench() {
                 />
               )}
               {view === "assets" && <AssetsPanel />}
-              {view === "code" && <CodePanel theme={theme} version={project.execution.version} />}
+              {view === "code" && <CodePanel theme={theme} editor={editor} historical={historical} />}
             </div>
           </section>
         </div>
       )}
+      {history && <HistoryPanel list={versionList} current={project.execution.version} selected={selectedId}
+        pending={loadingVersion} error={historyError} close={closeHistory} inspect={inspectVersion} details={setDetailId} restore={confirmRestore}/>}
+      {detailRow && <VersionDetails key={detailRow.id} row={detailRow} close={()=>setDetailId(null)} inspect={inspectVersion}/>}
+      {restoreTarget && <ConfirmRestore row={restoreTarget.row} close={()=>setRestoreTarget(null)} restore={restoreVersion}/>}
       {selectedTask !== null && <TaskCard key={selectedTask} id={selectedTask} revision={tasks.find(t=>t.id===selectedTask)?.revision}
         preview={project.preview} select={setSelectedTask} close={()=>setSelectedTask(null)}/>}
       {modal && (

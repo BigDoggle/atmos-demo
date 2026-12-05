@@ -126,7 +126,7 @@ export async function runTeam(job, runtime, model, call, signal) {
           signal.throwIfAborted();
           if (historyRequired && !consulted && name !== "project_history")
             throw Error("接手时请先调用 project_history 定位项目原文。");
-          const value = await execute(args);
+          const value = await execute(args, _id);
           return result(value);
         },
       });
@@ -232,12 +232,13 @@ export async function runTeam(job, runtime, model, call, signal) {
         "相对读过的当前版本提交一组文件变更并构建，可据真实错误修复。入口 src/App.tsx 默认导出 React 组件。",
         {
           base: integer,
+          title: optional(Type.String({maxLength:80,description:"给版本历史卡片的简短标题，概括本次实际改动。"})),
           changes: Type.Array(
             Type.Object({ path: str, content: Type.Union([str, Type.Null()]) }),
             { minItems: 1 },
           ),
         },
-        async (args) => {
+        async (args, operation) => {
           if (!source || source.id !== args.base)
             throw Error("请先用 project_source 读取当前版本");
           if (unsuccessfulBuilds >= 3) {
@@ -245,14 +246,20 @@ export async function runTeam(job, runtime, model, call, signal) {
             stopTurn();
             throw Error(terminalError);
           }
-          const files = applyChanges(source.files, args.changes);
-          const saved = await call("save", { role, task: task || directTask, base: args.base, files });
+          const saved = await call("save", { role, task: task || directTask, base: args.base,
+            epoch: source.epoch, operation, title:args.title, files: applyChanges(source.files, args.changes) });
+          const files = saved.files;
+          const resolution = saved.conflicts?.length ? "冲突位置保留已保存的内容：" + saved.conflicts.join("、") : undefined;
           if (!task && saved.task) directTask = saved.task;
-          source = { id: saved.id, files };
+          source = { id: saved.id, epoch: saved.epoch, files };
           latestVersion = saved.id;
           if (saved.status === "built") {
             built = saved.id;
-            return { version: built, built: true };
+            return { version: built, built: true, resolution };
+          }
+          if (!saved.created || saved.status === "error") {
+            return {version:saved.id, built:false, status:saved.status, resolution,
+              error:saved.error || "没有新的源码改动，请读取当前版本并检查构建状态。"};
           }
           let bundle;
           try {
@@ -272,12 +279,13 @@ export async function runTeam(job, runtime, model, call, signal) {
                 .join("\n") || e.message
             ).slice(0, 2500);
             await call("build", { role, version: saved.id, error });
-            return { version: saved.id, built: false, error };
+            return { version: saved.id, built: false, error, resolution };
           }
           await call("build", { role, version: saved.id, ...bundle });
           built = saved.id;
           return {
             version: built,
+            resolution,
             built: true,
             evidence: "编译通过；浏览器操作仍需验证",
           };

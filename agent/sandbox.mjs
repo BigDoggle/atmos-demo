@@ -33,7 +33,7 @@ export function sandbox(op, data) {
   });
 }
 
-async function inspect({ assets, viewport, steps }) {
+async function inspect({ assets, viewport, steps, thumbnail = false }) {
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({
     executablePath: "/usr/bin/chromium",
@@ -48,6 +48,7 @@ async function inspect({ assets, viewport, steps }) {
           ? { width: 390, height: 844 }
           : { width: 1280, height: 800 },
       serviceWorkers: "block",
+      deviceScaleFactor: thumbnail ? 0.25 : 1,
     });
     const origin = "https://work.test";
     // 只向浏览器提供这个已保存版本的三个文件，隔离容器没有网络接口可用于访问外部服务。

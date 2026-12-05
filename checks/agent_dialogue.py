@@ -22,7 +22,7 @@ def check(args):
         if snapshot()["messages"]:
             raise ValueError("请在独立的空工作台运行；本测试会写入真实对话。")
         page.goto(origin)
-        expect(page.get_by_role("status").first).to_have_text("已同步")
+        expect(page.locator(".feed")).to_have_attribute("data-sync", "已同步")
 
         def send(text, owner):
             cursor = snapshot()["cursor"]

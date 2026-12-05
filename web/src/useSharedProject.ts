@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import type { Head } from "./useVersionEditor";
 
 export type WebSource = { title: string; url: string };
 export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; run_id?: number | null; version?: number | null; sources?: WebSource[]; task_id?: number | null };
@@ -9,6 +10,7 @@ export type Execution = {
   activeTools?: {role:string; call_id:string; label:string}[];
   tasks?: TaskSummary[];
   version:number; previewVersion:number;
+  epoch?:number; historyRevision?:number; reviewVersion?:number;
 };
 const idle: Execution = {active:null, queue:[], version:0, previewVersion:0};
 type Snapshot = { messages: Message[]; cursor: number; preview: string; execution?:Execution };
@@ -19,6 +21,8 @@ export function useSharedProject() {
   const [historyReady, setHistoryReady] = useState(false);
   const [preview, setPreview] = useState("");
   const [execution, setExecution] = useState<Execution>(idle);
+  const updateHead = useCallback((head:Head) => setExecution(old =>
+    head.historyRevision < (old.historyRevision ?? 0) ? old : {...old,...head}), []);
   const [runtime, setRuntime] = useState<Runtime>();
   const [sync, setSync] = useState("连接中");
 
@@ -60,7 +64,10 @@ export function useSharedProject() {
         events.onopen = () => setSync("已同步");
         events.onerror = () => setSync("重新连接中");
         events.onmessage = (event) => receive(JSON.parse(event.data));
-        events.addEventListener("execution", event => setExecution(JSON.parse(event.data)));
+        events.addEventListener("execution", event => {
+          const next:Execution = JSON.parse(event.data);
+          setExecution(old => (next.historyRevision ?? 0) < (old.historyRevision ?? 0) ? old : next);
+        });
       } catch {
         if (alive) setSync("连接失败");
       }
@@ -111,6 +118,7 @@ export function useSharedProject() {
     historyReady,
     preview: preview && execution.previewVersion ? preview.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
     execution,
+    updateHead,
     recover: async (decision: "resume" | "skip") => {
       if (!execution.active) return;
       try {

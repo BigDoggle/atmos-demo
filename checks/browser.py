@@ -18,7 +18,7 @@ def check(args):
         left, right = desktop.new_page(), mobile.new_page()
         for page in (left, right):
             page.goto(origin)
-            expect(page.get_by_role("status").first).to_have_text("已同步")
+            expect(page.locator(".feed")).to_have_attribute("data-sync", "已同步")
 
         snapshot = desktop.request.get(origin + "/api/project").json()
         preview = snapshot["preview"]
@@ -47,18 +47,12 @@ def check(args):
             frame.get_by_role("button", name="增加一次").click()
             expect(frame.locator("output")).to_have_text("01")
 
-        # 切换工具保留 iframe 实例；代码草稿在此浏览器刷新后仍可继续编辑。
+        # 普通连通性检查只读；共享编辑和恢复在独立的版本验收项目里执行。
         toolbar = left.get_by_role("toolbar", name="工作区工具")
         toolbar.get_by_role("button", name="代码").click()
-        left.get_by_role("button", name="preview.css", exact=True).click()
-        editor = left.get_by_role("textbox", name="编辑 src/preview.css")
-        editor.fill("/* 本机草稿验证 */")
-        expect(left.get_by_text("草稿已保存在此浏览器")).to_be_visible()
+        expect(left.get_by_role("textbox", name="编辑 src/App.tsx")).to_be_visible()
         toolbar.get_by_role("button", name="预览").click()
         expect(left.frame_locator("iframe").locator("output")).to_have_text("01")
-        left.reload()
-        toolbar.get_by_role("button", name="代码").click()
-        expect(editor).to_have_text("/* 本机草稿验证 */")
         right.get_by_role("button", name="返回对话").click()
         expect(right.get_by_label("共享留言")).to_be_visible()
 

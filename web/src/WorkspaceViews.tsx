@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Box,
   Check,
@@ -11,7 +11,6 @@ import {
   FileCode,
   FileText,
   Folder,
-  History,
   LayoutGrid,
   List,
   Monitor,
@@ -21,71 +20,49 @@ import {
   Waypoints,
 } from "lucide-react";
 import { IconButton, Mark, readPreference, writePreference } from "./ui";
-import entry from "../preview.html?raw";
-import component from "./preview.tsx?raw";
-import stylesheet from "./preview.css?raw";
-
-const exampleFiles: Record<string, string> = {
-  "preview.html": entry,
-  "src/preview.tsx": component,
-  "src/preview.css": stylesheet,
-};
+import type { Snapshot, VersionEditor } from "./useVersionEditor";
 
 const SourceEditor = lazy(() => import("./SourceEditor"));
 
-export function CodePanel({ theme, version }: { theme: "dark" | "light"; version:number }) {
-  const [source, setSource] = useState<{version:number; files:Record<string,string>}>();
-  const [error, setError] = useState(false);
-  useEffect(() => {
-    if (!version) return;
-    const controller = new AbortController();
-    setError(false);
-    fetch("/api/versions/"+version,{signal:controller.signal}).then(async r => {
-      if (!r.ok) throw Error();
-      const result = await r.json();
-      if (!controller.signal.aborted) setSource({version,files:result.files});
-    }).catch(()=>{if (!controller.signal.aborted) setError(true);});
-    return () => controller.abort();
-  },[version]);
-  if (version && source?.version !== version) return <div className="center-empty">{error ? "源码读取失败" : "正在读取源码"}</div>;
-  const files = version ? source!.files : exampleFiles;
-  if (!Object.keys(files).length) return <div className="center-empty">这个源码版本没有文件</div>;
-  return <SourceFiles key={version} theme={theme} version={version} files={files} />;
+function downloadSource(file: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], {type:"text/plain;charset=utf-8"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = file.split("/").pop()!;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function SourceFiles({theme,version,files}:{theme:"dark"|"light"; version:number; files:Record<string,string>}) {
-  const draftKey = version ? "drafts-v"+version : "preview-drafts";
-  const [path, setPath] = useState(() => {
-    const last = readPreference("preview-file");
-    return last && Object.hasOwn(files, last) ? last : version ? Object.keys(files)[0] : "src/preview.tsx";
-  });
-  const [edits, setEdits] = useState<Record<string, string>>(() => {
-    try {
-      const value = JSON.parse(readPreference(draftKey) || "{}");
-      return Object.fromEntries(
-        Object.entries(value).filter(
-          ([k, v]) => Object.hasOwn(files, k) && typeof v === "string",
-        ),
-      ) as Record<string, string>;
-    } catch {
-      return {};
-    }
-  });
+export function CodePanel({ theme, editor, historical }: {
+  theme:"dark"|"light"; editor:VersionEditor; historical:Snapshot|null;
+}) {
+  const source=historical ?? editor.snapshot;
+  const [selected,setPath]=useState(()=>readPreference("preview-file") || "src/App.tsx");
+  const files=source?.files ?? {};
+  const edits=historical ? {} : editor.changes;
+  const path=Object.hasOwn(files,selected) ? selected : Object.keys(files)[0];
   const [search, setSearch] = useState("");
   const [tree, setTree] = useState(true);
   const [folder, setFolder] = useState(true);
   const [copied, setCopied] = useState("");
-  const value = edits[path] ?? files[path];
+  const [jump,setJump] = useState<{path:string;line:number}|null>(null);
+  const oldKey = source?.id ? "drafts-v"+source.id : "preview-drafts";
+  // 升级前浏览器内的草稿单独展示，由编辑者决定是否写入共享项目。
+  const legacy = useMemo(() => {
+    const keys = oldKey === "preview-drafts" ? [oldKey] : [oldKey,"preview-drafts"];
+    return keys.flatMap(key=>{
+      try {
+        return Object.entries(JSON.parse(readPreference(key) || "{}"))
+          .filter((entry):entry is [string,string]=>typeof entry[1]==="string")
+          .map(([file,text])=>({key,file,text}));
+      } catch {return [];}
+    });
+  },[oldKey]);
+  const errorLocation = source?.error?.match(/(src\/[\w./-]+):(\d+)/);
+  const value = edits[path] ?? files[path] ?? "";
   const paths = Object.keys(files).filter((p) =>
     p.toLowerCase().includes(search.toLowerCase()),
   );
-  function update(text: string) {
-    const next = { ...edits };
-    if (text === files[path]) delete next[path];
-    else next[path] = text;
-    setEdits(next);
-    writePreference(draftKey, JSON.stringify(next));
-  }
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
@@ -97,32 +74,25 @@ function SourceFiles({theme,version,files}:{theme:"dark"|"light"; version:number
   useEffect(() => {
     setCopied("");
   }, [path, value]);
-  function download() {
-    const url = URL.createObjectURL(
-      new Blob([value], { type: "text/plain;charset=utf-8" }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = path.split("/").pop()!;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
   function fileButton(p: string) {
     return (
       <button
         key={p}
         className={"file-row " + (path === p ? "active" : "")}
         onClick={() => {
+          if (!historical && editor.dirty && !editor.conflict) void editor.flush();
           setPath(p);
           writePreference("preview-file", p);
         }}
       >
         <FileCode size={14} />
-        {p.split("/").pop()}
+        {p.replace(/^src\//, "")}
         {edits[p] !== undefined && <small>●</small>}
       </button>
     );
   }
+  if (!source) return <div className="center-empty">{editor.loadError || "正在读取源码"}
+    {editor.loadError && <button className="pill" onClick={editor.retryLoad}>重试</button>}</div>;
   return (
     <div className="code-view">
       {tree && (
@@ -144,7 +114,7 @@ function SourceFiles({theme,version,files}:{theme:"dark"|"light"; version:number
             </label>
           </div>
           <div className="file-list">
-            {paths.includes("preview.html") && fileButton("preview.html")}
+            {paths.filter(p=>!p.startsWith("src/")).map(fileButton)}
             {paths.some((p) => p.startsWith("src/")) && (
               <>
                 <button
@@ -186,46 +156,40 @@ function SourceFiles({theme,version,files}:{theme:"dark"|"light"; version:number
             label="复制代码"
             onClick={copy}
           />
-          <IconButton icon={Download} label="下载文件" onClick={download} />
+          <IconButton icon={Download} label="下载文件" onClick={()=>downloadSource(path,value)} />
         </header>
+        {legacy.length>0 && <details className="legacy-draft"><summary>本机旧版草稿 · {legacy.length} 个文件</summary>
+          {legacy.map(({key,file,text})=><div key={key+":"+file}><span>{key==="preview-drafts"?"初始源码 · ":""}{file}</span>
+            {key===oldKey && !historical && Object.hasOwn(files,file) && <button onClick={()=>{setPath(file);editor.change(file,text);}}>应用到编辑器</button>}
+            <button onClick={()=>downloadSource(file,text)}>下载草稿</button></div>)}</details>}
         <Suspense fallback={<div className="center-empty">正在打开编辑器</div>}>
-          <SourceEditor
+          {path ? <SourceEditor
             key={path}
             file={path}
             value={value}
             theme={theme}
-            change={update}
-          />
+            readOnly={!!historical}
+            jump={jump?.path===path ? jump:null}
+            change={(text)=>{if (!historical) editor.change(path,text);}}
+          /> : <div className="center-empty">此版本没有文件</div>}
         </Suspense>
-        <footer>
-          {copied ||
-            (edits[path] !== undefined
-              ? "草稿已保存在此浏览器"
-              : version ? "源码 V"+version : "预览示例源码")}
-          <span title="此阶段的修改仅保存在此浏览器。">本机草稿</span>
-        </footer>
+        {source.error && <div className="source-error" role="alert"><pre>{source.error}</pre>
+          {errorLocation && Object.hasOwn(files,errorLocation[1]) && <button className="pill" onClick={()=>{
+            setPath(errorLocation[1]);setJump({path:errorLocation[1],line:Number(errorLocation[2])});
+          }}>定位到第 {errorLocation[2]} 行</button>}</div>}
+        {!historical && editor.conflict && <div className="source-conflict" role="alert">
+          <b>{editor.conflict.message} · 当前 V{editor.conflict.current}</b>
+          {editor.conflict.conflicts.map(c=><div key={c.path}><strong>{c.path}</strong>
+            {c.parts.map((part,i)=><div key={i}>当前内容<pre>{part.current ?? "（已删除）"}</pre>我的修改<pre>{part.mine ?? "（删除）"}</pre></div>)}</div>)}
+          <button className="pill" onClick={()=>void editor.resolve("current")}>采用当前版本</button>
+          <button className="pill" onClick={()=>void editor.resolve("mine")}>使用我的修改</button>
+        </div>}
+        <footer><span>{copied || (historical ? "历史源码 · 只读" : editor.failure || (editor.conflict ? "等待处理冲突" :
+          editor.saving ? "正在保存" : editor.dirty ? "待自动保存" : source.id ? "已保存" : "编辑后自动保存"))}</span>
+          {editor.failure && !historical && <button onClick={()=>void editor.flush()}>重试保存</button>}
+          <span>{source.id ? "源码 V"+source.id : "初始源码"}</span></footer>
       </section>
     </div>
-  );
-}
-
-export function HistoryPanel({ close, version }: { close: () => void; version:number }) {
-  return (
-    <section className="history-panel">
-      <header>
-        <h2>历史记录</h2>
-        <IconButton
-          icon={PanelLeftClose}
-          label="关闭历史记录"
-          onClick={close}
-        />
-      </header>
-      <div className="history-tab">版本</div>
-      <div className="center-empty">
-        <History size={28} />
-        <p>{version ? "当前源码版本 V"+version : "还没有代码版本"}</p>
-      </div>
-    </section>
   );
 }
 
@@ -304,7 +268,7 @@ export function Overview({
         <button onClick={showCode}>
           <FileText />
           <span>
-            项目文件<small>查看源码与本机草稿</small>
+            项目文件<small>查看与编辑共享源码</small>
           </span>
           <ChevronRight />
         </button>

@@ -45,11 +45,13 @@ jobs:
           "$RUNNER_TEMP/browser/bin/python" checks/progressive_loading.py http://localhost:18080 --chrome "$(command -v google-chrome)"
           "$RUNNER_TEMP/browser/bin/python" checks/chat_workflow.py http://localhost:18080 --chrome "$(command -v google-chrome)"
           docker compose exec -T api python - < checks/agent_contract.py
+          docker compose exec -T api python - < checks/version_contract.py
           docker compose exec -T agent node --input-type=module < checks/preview_sandbox.mjs
           docker compose exec -T agent node --input-type=module < checks/search_tools.mjs
           docker compose restart api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://localhost:18080/api/project |
             jq -e 'any(.messages[]; .text == "CI 同步验证")'
+          "$RUNNER_TEMP/browser/bin/python" checks/version_ui.py http://localhost:18080 --chrome "$(command -v google-chrome)"
       - name: Publish tested images to GHCR
         id: push
         if: inputs.publish

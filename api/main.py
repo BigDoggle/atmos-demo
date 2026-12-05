@@ -2,15 +2,18 @@ import asyncio
 import json
 import os
 import sqlite3
+import time
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
-from uuid import UUID
+from uuid import UUID, uuid4
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 import work
+import versions
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -40,7 +43,6 @@ async def lifespan(_app: FastAPI):
         work.initialize(db)
         for row in db.execute("SELECT id FROM runs WHERE status='running'").fetchall():
             work.interrupt(db, row[0])
-        db.commit()
         db.commit()
     yield
 
@@ -112,13 +114,120 @@ def recover(run: int, decision: str, request: Request):
         return work.state(db)
 
 
-@app.get("/api/versions/{version}")
-def version_source(version: int):
+class SourceEdit(BaseModel):
+    operation_id: UUID
+    base: int = Field(ge=0)
+    epoch: int = Field(ge=0)
+    changes: dict[str, str | None] = Field(min_length=1, max_length=80)
+    choice: Literal["current","mine"] | None = None
+    expected: tuple[int,int] | None = None
+    continued_from: UUID | None = None
+
+
+class Restore(BaseModel):
+    operation_id: UUID
+    current: int
+    epoch: int
+
+
+def workspace_request(request):
+    if request.headers.get("origin") not in (None, APP_ORIGIN):
+        raise HTTPException(403, "来源与工作台不匹配")
+
+
+@app.get("/api/versions")
+def version_list():
     with closing(connect()) as db:
-        row = db.execute("SELECT id,parent,status,files,error FROM versions WHERE id=?", (version,)).fetchone()
-        if not row:
-            raise HTTPException(404)
-        return {**dict(row), "files": json.loads(row["files"])}
+        return versions.summaries(db)
+
+
+@app.get("/api/versions/head")
+def version_head():
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        return versions.state(db)
+
+
+@app.post("/api/versions")
+def edit_source(edit: SourceEdit, request: Request):
+    workspace_request(request)
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        key = "edit:"+str(edit.operation_id)
+        digest, previous = versions.replay(db,key,edit.model_dump(mode="json"))
+        if previous:
+            return {**previous,"head":versions.state(db),"snapshot":versions.source(db,previous["id"],True)}
+        original = dict(versions.source(db,edit.base,True)["files"])
+        if edit.continued_from:
+            # 保存请求在途时仍允许继续输入。下一批只应用相对上次实际输入的新增改动。
+            prev = db.execute("""SELECT i.changes,o.result FROM editor_inputs i
+                JOIN source_operations o ON i.key=o.key WHERE i.key=?""",("edit:"+str(edit.continued_from),)).fetchone()
+            if not prev or json.loads(prev["result"])["id"] != edit.base:
+                raise HTTPException(409,"续写基线不存在，请重新读取")
+            for p,v in json.loads(prev["changes"]).items():
+                if p in edit.changes and v is not None:
+                    original[p] = v
+        files = dict(original)
+        for path, value in edit.changes.items():
+            if value is None:
+                files.pop(path,None)
+            else:
+                files[path] = value
+        saved = versions.save(db,edit.base,edit.epoch,files,0,edit.choice,list(edit.expected or []),original)
+        if saved["created"]:
+            work.log(db,None,"system","version",f"手动修改已保存为 V{saved['id']}",saved["id"])
+        versions.remember(db,key,digest,saved)
+        db.execute("INSERT INTO editor_inputs VALUES(?,?)",(key,json.dumps(edit.changes,ensure_ascii=False)))
+        return {**saved,"head":versions.state(db),"snapshot":versions.source(db,saved["id"],True)}
+
+
+@app.post("/api/versions/{version}/restore")
+def restore_version(version: int, action: Restore, request: Request):
+    workspace_request(request)
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        key = "restore:"+str(action.operation_id)
+        digest, previous = versions.replay(db,key,action.model_dump(mode="json")|{"version":version})
+        if previous:
+            return previous
+        if not db.execute("SELECT 1 FROM versions WHERE id=?",(version,)).fetchone():
+            raise HTTPException(404,"找不到历史版本")
+        current = versions.head(db)
+        if (current["version"],current["epoch"]) != (action.current,action.epoch):
+            raise HTTPException(409,"当前版本已变化，请核对后再恢复")
+        if version != current["version"]:
+            db.execute("UPDATE project_head SET version=?,epoch=epoch+1,revision=revision+1",(version,))
+            work.log(db,None,"system","restore",f"已从 V{current['version']} 恢复到 V{version}",version)
+        return versions.remember(db,key,digest,versions.state(db))
+
+
+@app.get("/api/versions/{version}")
+def version_source(version: int, details: bool = True):
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        return versions.detail(db,version) if details else versions.source(db,version,True)
+
+
+@app.post("/internal/builds/claim")
+def claim_build():
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT version FROM manual_builds WHERE until<? ORDER BY version LIMIT 1",(time.time(),)).fetchone()
+        if row:
+            token = str(uuid4())
+            db.execute("UPDATE manual_builds SET token=?,until=? WHERE version=?",(token,time.time()+120,row[0]))
+            return {"version":row[0],"token":token,"files":versions.source(db,row[0])["files"]}
+
+
+@app.post("/internal/builds/{version}")
+def finish_build(version: int, result: dict):
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("DELETE FROM manual_builds WHERE version=? AND token=?",(version,result["token"])).rowcount:
+            error = result.get("error")
+            db.execute("UPDATE versions SET status=?,js=?,css=?,error=? WHERE id=?",
+                       ("error" if error else "built",result.get("js"),result.get("css"),error,version))
+        return {"version":version}
 
 
 @app.get("/api/tasks/{task}")
@@ -162,6 +271,52 @@ def check_image(check: int):
     if not row:
         raise HTTPException(404)
     return Response(row[0], media_type="image/jpeg")
+
+
+# 缩略图按需拍摄，旧版本也走同一路径。一次只生成一张，以便新的构建和验收穿插执行。
+thumbnail_slot = asyncio.Semaphore(1)
+
+
+def cached_thumbnail(version):
+    with closing(connect()) as db:
+        row = db.execute("""SELECT t.image FROM versions v LEFT JOIN version_thumbnails t
+                            ON t.version=v.id WHERE v.id=? AND v.status='built'""",(version,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return row[0]
+
+
+def capture_thumbnail(version):
+    try:
+        with urlopen(f"{AGENT_URL}/thumbnail/{version}",timeout=40) as response:
+            image = response.read()
+    except (OSError, URLError) as error:
+        raise HTTPException(503,"预览图暂不可用") from error
+    with closing(connect()) as db, db:
+        db.execute("INSERT OR IGNORE INTO version_thumbnails VALUES(?,?)",(version,image))
+    return image
+
+
+@app.get("/api/versions/{version}/thumbnail")
+async def thumbnail(version: int):
+    image = await asyncio.to_thread(cached_thumbnail,version)
+    if image is None:
+        async with thumbnail_slot:
+            image = await asyncio.to_thread(cached_thumbnail,version)
+            if image is None:
+                image = await asyncio.to_thread(capture_thumbnail,version)
+    return Response(image,media_type="image/jpeg",headers={"Cache-Control":"public, max-age=31536000, immutable"})
+
+
+@app.get("/api/versions/{version}/conversation")
+def version_conversation(version: int):
+    with closing(connect()) as db:
+        anchor = db.execute("SELECT min(id) FROM messages WHERE version=? AND kind='version'",(version,)).fetchone()[0]
+        if anchor is None:
+            return []
+        older = db.execute(f"SELECT {work.PUBLIC} FROM messages WHERE id<=? ORDER BY id DESC LIMIT 25",(anchor,)).fetchall()
+        newer = db.execute(f"SELECT {work.PUBLIC} FROM messages WHERE id>? ORDER BY id LIMIT 45",(anchor,)).fetchall()
+        return [work.public_message(r) for r in [*reversed(older),*newer]]
 
 
 def messages_since(cursor: int):

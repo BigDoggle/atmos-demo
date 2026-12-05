@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { setTimeout as delay } from "node:timers/promises";
 import { runTeam } from "./team.mjs";
+import { sandbox } from "./sandbox.mjs";
 import { thinkingLevel, webSearchRoles } from "./capabilities.mjs";
 
 const registry = await ModelRuntime.create();
@@ -9,7 +10,21 @@ const model = registry.getModel("deepseek", "deepseek-flash");
 if (!model) throw new Error("Pi 模型目录缺少 deepseek-flash");
 
 // 健康检查只读取模型目录和配置状态，付费联调通过容器内的 smoke 命令执行。
-createServer((request, response) => {
+createServer(async (request, response) => {
+  const match = request.method === "GET" && /^\/thumbnail\/([1-9]\d*)$/.exec(request.url || "");
+  if (match) {
+    try {
+      const assets = {};
+      for (const [name, file] of [["html","index.html"],["js","app.js"],["css","app.css"]]) {
+        const res = await fetch(projectApi + "/v/" + match[1] + "/" + file,{signal:AbortSignal.timeout(10000)});
+        if (!res.ok) throw Error("版本产物尚未就绪");
+        assets[name] = await res.text();
+      }
+      const {image} = await sandbox("inspect", {assets,viewport:"desktop",thumbnail:true,steps:[]});
+      response.writeHead(200,{"Content-Type":"image/jpeg"}).end(Buffer.from(image,"base64"));
+    } catch {response.writeHead(503).end();}
+    return;
+  }
   if (request.method !== "GET" || request.url !== "/health") {
     response.writeHead(404).end();
     return;
@@ -77,3 +92,21 @@ async function work() {
   }
 }
 void work();
+
+// 手动保存也使用同一隔离构建器。与模型轮次分别领取，重启后可继续构建已落库的快照。
+async function buildManualVersions() {
+  for (;;) {
+    try {
+      const job = await post("/internal/builds/claim", {});
+      if (job) {
+        let result;
+        try { result = await sandbox("build", {files: job.files}); }
+        catch (error) { result = {error: String(error.message || error).slice(0,2500)}; }
+        await post("/internal/builds/" + job.version, {token: job.token, ...result});
+        continue;
+      }
+    } catch (error) { console.warn("手动构建待重试：", error.message); }
+    await delay(1000);
+  }
+}
+void buildManualVersions();

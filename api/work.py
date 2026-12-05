@@ -5,6 +5,7 @@ import re
 import secrets
 import time
 import task_cards as cards
+import versions
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -57,6 +58,7 @@ def initialize(db):
     """)
     with db:
         cards.initialize(db)
+        versions.initialize(db)
 
 
 def public_message(row):
@@ -145,8 +147,6 @@ def state(db):
     queue = db.execute(
         "SELECT id,text,recipient FROM runs WHERE status='queued' ORDER BY id"
     )
-    versions = db.execute("""SELECT coalesce(max(id),0), coalesce(max(CASE WHEN status='built' THEN id END),0)
-                             FROM versions""").fetchone()
     active_tools = db.execute(
         "SELECT role,call_id,label FROM active_tools WHERE run_id=? ORDER BY rowid",
         (run["id"] if run else 0,),
@@ -156,8 +156,7 @@ def state(db):
         "queue": [dict(r) for r in queue],
         "activeTools": [dict(r) for r in active_tools],
         "tasks": cards.summaries(db),
-        "version": versions[0],
-        "previewVersion": versions[1],
+        **versions.state(db),
     }
 
 
@@ -351,18 +350,8 @@ def action(db, run, lease, op, data):
         log(db, run, role, "delivery", data["text"], version, task=data["task"])
         return {"delivered": True}
     if op == "source":
-        latest = db.execute(
-            "SELECT id,files,status FROM versions ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        return (
-            {
-                "id": latest["id"],
-                "files": json.loads(latest["files"]),
-                "status": latest["status"],
-            }
-            if latest
-            else {"id": 0, "files": {}, "status": "empty"}
-        )
+        head = versions.head(db)
+        return {**versions.source(db, head["version"]), "epoch": head["epoch"]}
     if op == "assets":
         artifact = db.execute(
             "SELECT js,css FROM versions WHERE id=? AND status='built'",
@@ -458,43 +447,47 @@ def action(db, run, lease, op, data):
         return evidence
     if op == "save" and role == "Alex":
         tid = data.get("task")
+        key = f"agent:{run}:{data['operation']}" if data.get("operation") else None
+        if key:
+            digest, previous = versions.replay(db,key,data)
+            if previous:
+                snapshot = versions.source(db,previous["id"])
+                return {**previous,"files":snapshot["files"],"status":snapshot["status"],"error":snapshot["error"]}
         if tid:
             owner = cards.get(db, tid)
             if owner["run_id"] != run or owner["recipient"] != role or owner["status"] not in ("working","assigned"):
                 raise HTTPException(409, "源码写入与当前任务不匹配")
-        latest = db.execute(
-            "SELECT id,files,status FROM versions ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        files = json.dumps(data["files"], sort_keys=True, ensure_ascii=False)
-        if latest and latest["files"] == files:
-            return {"id": latest["id"], "status": latest["status"]}
-        base = latest["id"] if latest else 0
-        if data["base"] != base:
-            raise HTTPException(409, "源码基线已变化，请重读")
-        version = db.execute(
-            "INSERT INTO versions(parent,run_id,files,status) VALUES(?,?,?,'saved')",
-            (base, run, files),
-        ).lastrowid
-        if not tid:
+        saved = versions.save(db,data["base"],data.get("epoch",0),data["files"],run)
+        version = saved["id"]
+        if saved["created"] and not tid:
             # 直接点名工程师时只在实际产生修改后登记任务，普通咨询不会生成空卡。
             existing = db.execute("SELECT id FROM agent_tasks WHERE run_id=? AND sender='用户' AND recipient=?", (run,role)).fetchone()
             tid = existing[0] if existing else db.execute("""INSERT INTO agent_tasks(run_id,sender,recipient,goal,status)
                     VALUES(?,'用户',?,?,'working')""", (run,role,row["text"])).lastrowid
-        cards.record(db, tid, "version", role, "已保存源码", version)
-        log(db, run, role, "version", f"已保存源码 V{version}", version, task=tid)
-        return {"id": version, "status": "saved", "task": tid}
+        if saved["created"]:
+            if isinstance(data.get("title"),str) and data["title"].strip():
+                db.execute("UPDATE versions SET caption=? WHERE id=?",(" ".join(data["title"].split())[:80],version))
+            cards.record(db, tid, "version", role, "已保存源码", version)
+            log(db, run, role, "version", f"已保存源码 V{version}", version, task=tid)
+        if saved["conflicts"]:
+            log(db,run,role,"tool","冲突处保留当前源码："+"、".join(saved["conflicts"]),version,task=tid)
+        saved["task"] = tid
+        if key:
+            versions.remember(db,key,digest,saved)
+        snapshot = versions.source(db,version)
+        return {**saved,"files":snapshot["files"],"error":snapshot["error"]}
     if op == "build" and role == "Alex":
         version = data["version"]
         error = data.get("error")
         updated = db.execute(
-            """UPDATE versions SET status=?,js=?,css=?,error=? WHERE id=? AND status!='built'
-                                AND id=(SELECT max(id) FROM versions)""",
+            """UPDATE versions SET status=?,js=?,css=?,error=? WHERE id=? AND run_id=? AND status='saved'""",
             (
                 "error" if error else "built",
                 data.get("js"),
                 data.get("css"),
                 error,
                 version,
+                run,
             ),
         )
         if updated.rowcount:

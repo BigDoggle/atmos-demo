@@ -22,7 +22,9 @@ services:
     restart: unless-stopped
 
   api:
-    build: ./api
+    build:
+      context: .
+      dockerfile: api/Dockerfile
     environment:
       WORKBENCH_ORIGIN: ${WORKBENCH_ORIGIN:-http://localhost:18080}
       PREVIEW_ORIGIN: ${PREVIEW_ORIGIN:-http://localhost:18081}

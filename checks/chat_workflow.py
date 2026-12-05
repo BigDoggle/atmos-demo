@@ -92,6 +92,7 @@ def check(browser, origin, width, reduced=False):
 | 首页 | 通过 | 通过 | 通过 |
 
 来源 {source_url}，供核对。""")
+    reply["version"] = 1
     rows.extend([evidence, search, reply])
     for item in (evidence, search, reply):
         push("message", item)
@@ -134,6 +135,18 @@ def check(browser, origin, width, reduced=False):
     toggle.click()
     expect(page.locator(".search-sources").get_by_role("link", name="官方说明")).to_have_attribute("href", source_url)
     expect(page.get_by_role("link", name="查看检查截图")).to_have_attribute("href", "/api/checks/17/image")
+    # Agent 交付和手动保存都使用回复正文的左右边界。
+    push("message", {**message(70, "system", "version", "手动修改已保存为 V2"), "version": 2, "run_id": None})
+    cards = page.locator(".chat-version")
+    expect(cards).to_have_count(2)
+    offsets = cards.evaluate_all("""cards => {
+        const body = document.querySelector('.answer-content').getBoundingClientRect();
+        return cards.map(card => {
+            const rect = card.getBoundingClientRect();
+            return [rect.left - body.left, rect.right - body.right];
+        });
+    }""")
+    assert all(abs(offset) <= 1 for pair in offsets for offset in pair), offsets
     page.reload()
     expect(page.locator(".agent-result")).to_have_count(1)
     assert result.evaluate("el => getComputedStyle(el).animationName") == "none"
@@ -152,6 +165,13 @@ def check(browser, origin, width, reduced=False):
     expect(page.locator(".bubble").last).to_have_text("在另一台设备发送的新消息")
     feed.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     assert feed.evaluate("el => el.scrollTop") == 0
+    if width > 500:
+        feed.hover()
+        assert not feed.evaluate("el => el.classList.contains('scrolling')")
+        page.mouse.wheel(0, 180)
+        expect(page.locator(".feed.scrolling")).to_have_count(1)
+        assert feed.evaluate("el => getComputedStyle(el,'::-webkit-scrollbar-button').display") == "none"
+        expect(page.locator(".feed.scrolling")).to_have_count(0)
     feed.evaluate("el => el.scrollTop = el.scrollHeight")
     push("message", message(82, "user", "message", "回到底部后继续跟随\n" * 8))
     expect(page.locator(".bubble").last).to_contain_text("回到底部后继续跟随")

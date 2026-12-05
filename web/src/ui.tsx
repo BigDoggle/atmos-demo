@@ -107,7 +107,7 @@ export function Dialog({
     <dialog
       ref={dialog}
       className="dialog"
-      onCancel={close}
+        onCancel={e=>{e.preventDefault();close();}}
       aria-label={title}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();

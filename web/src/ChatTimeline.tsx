@@ -3,6 +3,7 @@ import { Brain, Check, CheckCircle2, ChevronDown, Copy, FileCode2, FileSearch, G
 import { Avatar, members, MentionText } from "./ui";
 import type { Execution, Message, WebSource } from "./useSharedProject";
 import type { MarkdownProps } from "./MessageMarkdown";
+import type { VersionRow } from "./HistoryPanel";
 
 const loadMarkdown = () => import("./MessageMarkdown");
 const Markdown = lazy<ComponentType<MarkdownProps>>(() => loadMarkdown().catch(() => ({
@@ -112,7 +113,13 @@ function CopyReply({text}:{text:string}) {
     <span aria-live="polite">{state==="done"?"已复制":state==="error"?"复制失败，请选中正文复制":""}</span></div>;
 }
 
-function AgentTurn({ block, sources, historyEnd, fresh, openTask }: { block: AgentBlock; sources: WebSource[]; historyEnd: number; fresh: boolean; openTask:(id:number)=>void }) {
+function VersionCard({id,rows,selected,open}:{id:number;rows:VersionRow[];selected:number;open:(id:number)=>void}) {
+  return <button className="chat-version" data-chat-version={id} aria-pressed={selected===id} onClick={()=>open(id)}>
+    <span>版本 {id}<History size={14}/></span><strong>{rows.find(r=>r.id===id)?.title || "查看此版本"}</strong>
+  </button>;
+}
+
+function AgentTurn({ block, sources, historyEnd, fresh, openTask, openVersion, cards }: { block: AgentBlock; sources: WebSource[]; historyEnd: number; fresh: boolean; openTask:(id:number)=>void; openVersion:(id:number)=>void; cards:React.ReactNode }) {
   const [toggle, setToggle] = useState<{ working: boolean; open: boolean }>();
   const open = toggle?.working === block.working ? toggle.open : block.working;
   const body = useRef<HTMLDivElement>(null);
@@ -168,6 +175,7 @@ function AgentTurn({ block, sources, historyEnd, fresh, openTask }: { block: Age
                       <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></li>)}</ul>
                   : <p>未找到相关来源</p>)}
                 {evidence && <a href={"/api/checks/"+evidence+"/image"} target="_blank" rel="noreferrer">查看检查截图</a>}
+                {!!m.version && <button className="version-link" onClick={()=>openVersion(m.version!)}>查看 V{m.version}</button>}
               </li>;
             })}
           </ol></div>
@@ -183,20 +191,28 @@ function AgentTurn({ block, sources, historyEnd, fresh, openTask }: { block: Age
         <div className={"agent-result" + (block.reply.id > historyEnd ? " answer-enter" : "")} aria-label="最终答复">
           <div className="answer-content"><Markdown text={block.reply.text} sources={sources}/></div>
         </div>
-        <CopyReply text={block.reply.text}/>
       </Suspense>}
+      {cards}
+      {block.reply && visibleReply === replyId && <CopyReply text={block.reply.text}/>}
       {block.error && <p className="agent-failure">{block.error.text}</p>}
     </div>
   </article>;
 }
 
-export function ChatTimeline({messages, execution,openTask}: {messages: Message[]; execution: Execution;openTask:(id:number)=>void}) {
+export function ChatTimeline({messages, execution,openTask,openVersion,versions,selected}: {messages: Message[]; execution: Execution;openTask:(id:number)=>void;openVersion:(id:number)=>void;versions:VersionRow[];selected:number}) {
   // 初次快照或重新打开对话时直接展示历史；只有这次打开后收到的消息才播放入场。
   const [historyEnd] = useState(() => messages.at(-1)?.id ?? 0);
   const [initialRun] = useState(execution.active?.id);
   const active = !!execution.active;
   useEffect(() => { if (active) void loadMarkdown().catch(() => {}); }, [active]);
   const rows = conversation(messages, execution);
+  // 一版只放一张卡。轮次已有最终回复时，把对应交付卡放在答复下方。
+  const cards = new Map<number,string>();
+  for (const row of rows) {
+    if (row.type!=="agent") continue;
+    for (const step of row.steps) if (step.kind==="version" && step.version) cards.set(step.version,row.key);
+    if (row.reply?.version) cards.set(row.reply.version,row.key);
+  }
   const sourcesByRun = new Map<number, WebSource[]>();
   for (const m of messages) {
     if (m.run_id && m.sources?.length)
@@ -207,10 +223,12 @@ export function ChatTimeline({messages, execution,openTask}: {messages: Message[
     const showDate = row.date && (!index || date.toDateString() !== new Date(rows[index-1].date).toDateString());
     return <Fragment key={row.key}>
       {showDate && <time className="day" dateTime={row.date}>{date.toLocaleDateString("zh-CN", {month:"long", day:"numeric"})}</time>}
-      {row.type === "agent" ? <AgentTurn block={row} openTask={openTask} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
+      {row.type === "agent" ? <AgentTurn block={row} openTask={openTask} openVersion={openVersion} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
+        cards={[...cards].filter(([,key])=>row.key===key).map(([id])=><VersionCard key={id} id={id} rows={versions} selected={selected} open={openVersion}/>)}
         fresh={row.firstId === undefined ? row.run !== initialRun : row.firstId > historyEnd}/> : row.type === "user" ?
         <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><p className="bubble" title={date.toLocaleString("zh-CN")}><MentionText text={row.message.text} /></p></article>
-        : <p className="system-notice">{row.message.text}</p>}
+        : row.message.kind==="version" && row.message.version ? <VersionCard id={row.message.version} rows={versions} selected={selected} open={openVersion}/>
+        : <p className="system-notice">{row.message.version ? <button className="version-link" onClick={()=>openVersion(row.message.version!)}>{row.message.text}</button> : row.message.text}</p>}
     </Fragment>;
   })}</>;
 }

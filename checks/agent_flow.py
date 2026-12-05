@@ -20,7 +20,7 @@ def check(args):
             raise ValueError("此检查会创建作品和对话，请指定空的测试项目")
         for page in (desktop, phone):
             page.goto(origin)
-            expect(page.get_by_role("status").first).to_have_text("已同步")
+            expect(page.locator(".feed")).to_have_attribute("data-sync", "已同步")
         draft = desktop.get_by_label("共享留言")
 
         def send(text):
