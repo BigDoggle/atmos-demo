@@ -1,3 +1,26 @@
+{
+    on_demand_tls {
+        ask http://api:8000/internal/trial-certificate
+    }
+}
+
+(serve_trial) {
+    header X-Content-Type-Options nosniff
+    header Referrer-Policy no-referrer
+    header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'"
+    @trial_assets path / /index.html /app.js /app.css
+    handle @trial_assets {
+        encode zstd gzip
+        rewrite * /internal/trial{path}
+        reverse_proxy api:8000
+    }
+    handle {
+        respond 404
+    }
+}
+
+import /etc/caddy/trial-site.caddy
+
 (compress_frontend_assets) {
     # 只压缩构建产物中的脚本和样式，API 和 SSE 保持原来的传输方式。
     @bundles path /assets/*.js /assets/*.css

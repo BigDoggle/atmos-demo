@@ -1,12 +1,14 @@
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from typing import Literal
 
@@ -171,6 +173,85 @@ def workspace_request(request):
         raise HTTPException(403, "来源与工作台不匹配")
 
 
+class TrialCreate(BaseModel):
+    prefix: str = Field(min_length=1, max_length=63)
+    version: int = Field(gt=0)
+
+
+class TrialChange(BaseModel):
+    enabled: bool
+    revision: int = Field(gt=0)
+
+
+TRIAL_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+WORKBENCH_HOST = urlsplit(APP_ORIGIN).hostname
+TRIAL_ORIGIN = urlsplit(APP_ORIGIN if APP_ORIGIN.startswith("https://") else PREVIEW_ORIGIN)
+TRIAL_SUFFIX = WORKBENCH_HOST + (f":{TRIAL_ORIGIN.port}" if TRIAL_ORIGIN.port else "")
+
+
+def trial_list(db):
+    rows = db.execute("SELECT prefix,version,enabled,revision FROM trial_links ORDER BY rowid DESC")
+    return {"suffix": TRIAL_SUFFIX, "links": [
+        {**dict(row), "enabled": bool(row["enabled"]),
+         "url": f"{TRIAL_ORIGIN.scheme}://{row['prefix']}.{TRIAL_SUFFIX}"} for row in rows]}
+
+
+@app.get("/api/shares")
+def list_trials():
+    with closing(connect()) as db:
+        return trial_list(db)
+
+
+@app.post("/api/shares")
+def create_trial(data: TrialCreate, request: Request):
+    workspace_request(request)
+    prefix = data.prefix.strip().lower()
+    # 留出 ACE 编码前缀，避免浏览器将无效的国际化域名拒绝或显示为另一名称。
+    if not TRIAL_LABEL.fullmatch(prefix) or prefix.startswith("xn--"):
+        raise HTTPException(422, "请使用英文字母、数字或中间的短横线，且不要以 xn-- 开头")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute("SELECT version FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+        if existing and existing[0] != data.version:
+            raise HTTPException(409, f"此前缀已固定到 V{existing[0]}，请换一个前缀")
+        if not existing:
+            if not db.execute("SELECT 1 FROM versions WHERE id=? AND status='built'", (data.version,)).fetchone():
+                raise HTTPException(409, "只能为构建成功的版本开启试玩")
+            db.execute("INSERT INTO trial_links(prefix,version) VALUES(?,?)", (prefix, data.version))
+        return trial_list(db)
+
+
+@app.patch("/api/shares/{prefix}")
+def change_trial(prefix: str, data: TrialChange, request: Request):
+    workspace_request(request)
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT enabled,revision FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+        if not row:
+            raise HTTPException(404, "试玩链接不存在")
+        if bool(row["enabled"]) != data.enabled:
+            if row["revision"] != data.revision:
+                raise HTTPException(409, "链接状态已更新，请检查后再试")
+            db.execute("UPDATE trial_links SET enabled=?,revision=revision+1 WHERE prefix=?", (data.enabled, prefix))
+        return trial_list(db)
+
+
+def trial_prefix(host):
+    # Caddy 的证书许可请求和作品请求使用同一套域名边界。
+    prefix, _, suffix = host.lower().partition(".")
+    if suffix != WORKBENCH_HOST or not TRIAL_LABEL.fullmatch(prefix):
+        raise HTTPException(404)
+    return prefix
+
+
+@app.get("/internal/trial-certificate")
+def trial_certificate(domain: str):
+    with closing(connect()) as db:
+        if not db.execute("SELECT 1 FROM trial_links WHERE prefix=?", (trial_prefix(domain),)).fetchone():
+            raise HTTPException(404)
+    return Response(status_code=204)
+
+
 @app.get("/api/versions")
 def version_list():
     with closing(connect()) as db:
@@ -286,18 +367,40 @@ def act(run: int, op: str, data: dict):
         return work.action(db, run, data.pop("lease", ""), op, data)
 
 
-@app.get("/v/{version}/{asset}")
-def artifact(version: int, asset: str):
-    if asset not in ("index.html", "app.js", "app.css"):
+def artifact_response(db, version, asset, cache):
+    fields = {"index.html": ("id", "text/html"), "app.js": ("js", "text/javascript"), "app.css": ("css", "text/css")}
+    if asset not in fields:
         raise HTTPException(404)
-    field = {"index.html": "id", "app.js": "js", "app.css": "css"}[asset]
-    with closing(connect()) as db:
-        row = db.execute(f"SELECT {field} FROM versions WHERE id=? AND status='built'", (version,)).fetchone()
+    field, mime = fields[asset]
+    row = db.execute(f"SELECT {field} FROM versions WHERE id=? AND status='built'", (version,)).fetchone()
     if not row:
         raise HTTPException(404)
     body = row[0] if asset != "index.html" else work.PAGE
-    return Response(body, media_type={"index.html":"text/html","app.js":"text/javascript","app.css":"text/css"}[asset],
-                    headers={"Cache-Control":"public, max-age=31536000, immutable"})
+    return Response(body, media_type=mime, headers={"Cache-Control": cache})
+
+
+@app.get("/v/{version}/{asset}")
+def artifact(version: int, asset: str):
+    with closing(connect()) as db:
+        return artifact_response(db, version, asset, "public, max-age=31536000, immutable")
+
+
+@app.get("/internal/trial/{asset:path}")
+def trial_artifact(asset: str, request: Request):
+    prefix = trial_prefix(request.url.hostname or "")
+    with closing(connect()) as db:
+        # 每次请求入口或静态资源都读取同一份开关和固定版本快照。
+        db.execute("BEGIN")
+        row = db.execute("SELECT version,enabled FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        if not row["enabled"]:
+            return Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
+                            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                            '<title>试玩已停用</title><main><h1>试玩已停用</h1>'
+                            '<p>作品发布者已关闭这个链接。</p></main></html>',
+                            status_code=410, media_type="text/html", headers={"Cache-Control":"no-store"})
+        return artifact_response(db, row["version"], asset or "index.html", "no-store")
 
 
 @app.get("/api/checks/{check}/image")

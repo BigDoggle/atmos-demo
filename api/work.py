@@ -57,6 +57,9 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS active_tools (
           run_id INTEGER NOT NULL, role TEXT NOT NULL, call_id TEXT NOT NULL, label TEXT NOT NULL,
           PRIMARY KEY(run_id,role,call_id));
+        CREATE TABLE IF NOT EXISTS trial_links (
+          prefix TEXT PRIMARY KEY, version INTEGER NOT NULL REFERENCES versions(id),
+          enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1);
     """)
     with db:
         cards.initialize(db)
@@ -164,6 +167,7 @@ def state(db):
         "questions": [q for q in lifecycle.questions(db,run["id"]) if q["answer"] is None] if run else [],
         "activeTools": [dict(r) for r in active_tools],
         "tasks": cards.summaries(db),
+        "shareRevision": db.execute("SELECT coalesce(sum(revision),0) FROM trial_links").fetchone()[0],
         **versions.state(db),
     }
 

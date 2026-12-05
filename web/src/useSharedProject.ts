@@ -14,7 +14,7 @@ export type Execution = {
   activeTools?: {role:string; call_id:string; label:string}[];
   tasks?: TaskSummary[];
   version:number; previewVersion:number;
-  epoch?:number; historyRevision?:number; reviewVersion?:number;
+  epoch?:number; historyRevision?:number; reviewVersion?:number; shareRevision?:number;
 };
 const idle: Execution = {active:null, queue:[], version:0, previewVersion:0};
 type Snapshot = { messages: Message[]; cursor: number; preview: string; execution?:Execution };

@@ -53,6 +53,7 @@ jobs:
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://localhost:18080/api/project |
             jq -e 'any(.messages[]; .text == "CI 同步验证")'
           "$RUNNER_TEMP/browser/bin/python" checks/version_ui.py http://localhost:18080 --chrome "$(command -v google-chrome)"
+          "$RUNNER_TEMP/browser/bin/python" checks/trial_ui.py http://localhost:18080 --chrome "$(command -v google-chrome)"
       - name: Publish tested images to GHCR
         id: push
         if: inputs.publish

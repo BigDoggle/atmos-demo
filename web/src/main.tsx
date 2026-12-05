@@ -51,6 +51,7 @@ import {
   Overview,
 } from "./WorkspaceViews";
 import { ConfirmRestore, HistoryPanel, useVersionList, VersionDetails, type VersionRow } from "./HistoryPanel";
+import { PublishPanel } from "./PublishPanel";
 import { useVersionEditor, type Snapshot } from "./useVersionEditor";
 import { RunQueue } from "./RunQueue";
 import { ChatTimeline } from "./ChatTimeline";
@@ -142,7 +143,7 @@ export function Workbench() {
   const [loadingVersion,setLoadingVersion] = useState<number|null>(null);
   const [historyError,setHistoryError] = useState("");
   const selectionRequest = useRef<AbortController|null>(null);
-  const versionList = useVersionList(project.execution.historyRevision ?? 0,history || project.execution.version>0);
+  const versionList = useVersionList(project.execution.historyRevision ?? 0,history || modal==="publish" || project.execution.version>0);
   const selectedId = historical?.id ?? project.execution.version;
   const selectedRow = versionList.rows.find(row=>row.id===selectedId);
   const detailRow = versionList.rows.find(row=>row.id===detailId);
@@ -1032,6 +1033,7 @@ export function Workbench() {
             <div className="canvas">
               {historical && (view==="preview" || view==="code") && <div className="history-context">
                 正在查看 V{historical.id} · 项目当前 V{project.execution.version}
+                {selectedRow?.status==="built" && <button onClick={()=>setModal("publish")}>发布此版本</button>}
                 <button onClick={()=>setDetailId(historical.id)}>版本详情</button></div>}
               <div
                 hidden={view !== "preview"}
@@ -1091,18 +1093,8 @@ export function Workbench() {
               </button>
             </>
           ) : (
-            <>
-              <p>作品发布尚未接入。你可以先在工作区预览当前应用。</p>
-              <button
-                className="pill primary"
-                onClick={() => {
-                  setModal(null);
-                  pick("preview");
-                }}
-              >
-                查看预览
-              </button>
-            </>
+            <PublishPanel rows={versionList.rows} selected={selectedId} revision={project.execution.shareRevision ?? 0}
+              listState={versionList.state} retryVersions={versionList.retry}/>
           )}
         </Dialog>
       )}
