@@ -13,7 +13,7 @@ type Version = {id:number;status:string;error?:string;checks:Evidence[];reviews:
   id:number;role:string;approved:number;reason:string;checks:number[]
 }[]};
 type Card = TaskSummary & {request:string; result?:string; upstream:number[]; downstream:number[]; versions:Version[]; events:Event[]};
-const labels:Record<string,string> = {assigned:"派工", task_start:"开始处理", version:"保存源码", check:"检查版本",
+const labels:Record<string,string> = {assigned:"派工", delivery_reminder:"提醒交付", task_start:"开始处理", version:"保存源码", check:"检查版本",
   delivery:"交付", accepted:"验收通过", returned:"退回", rework:"开始返工", correction:"更正原交付",
   upstream_correction:"收到上游更正", notification:"成员通知", referenced:"交付被引用", blocked:"受阻", pending:"待处理"};
 const actions:Record<string,string> = {click:"点击",fill:"填写",text:"核对文字",reload:"刷新"};

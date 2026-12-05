@@ -52,6 +52,7 @@ import {
 } from "./WorkspaceViews";
 import { ConfirmRestore, HistoryPanel, useVersionList, VersionDetails, type VersionRow } from "./HistoryPanel";
 import { useVersionEditor, type Snapshot } from "./useVersionEditor";
+import { RunQueue } from "./RunQueue";
 import { ChatTimeline } from "./ChatTimeline";
 import { TaskCard, taskStatus } from "./TaskCard";
 import { useSharedProject, type Message } from "./useSharedProject";
@@ -551,6 +552,13 @@ export function Workbench() {
             )}
           </div>
           <span className="spacer" />
+          {project.execution.active && ["ready","running"].includes(project.execution.active.status) && project.draft.trim() &&
+            <button type="button" className="send-now" onClick={async ()=>{
+              const text=project.draft;
+              if (await project.control("guide",{run:project.execution.active!.id,text})) {
+                project.setDraft(current=>current===text?"":current);
+              }
+            }}>立即发送</button>}
           <span className="voice" title="语音输入尚未接入">
             <AudioLines size={16} />
           </span>
@@ -816,17 +824,7 @@ export function Workbench() {
                 </div>
                 </div>
                 <div className="compose-dock">
-                  {project.execution.active && <div className="run-strip">
-                    {["failed","interrupted"].includes(project.execution.active.status) ? <>
-                      <span>本轮待处理</span>
-                      <button onClick={() => project.recover("resume")}>继续这轮</button>
-                      <button onClick={() => project.recover("skip")}>结束这轮</button>
-                    </> : <span>{project.execution.active.recipient} · 本轮处理中</span>}
-                  </div>}
-                  {project.execution.queue.length > 0 && <details className="run-queue" open>
-                    <summary>待发送队列（{project.execution.queue.length}）</summary>
-                    <ol>{project.execution.queue.map(q=><li key={q.id}><MentionText text={q.text} /></li>)}</ol>
-                  </details>}
+                  <RunQueue state={project.execution} control={project.control} recover={project.recover}/>
                   {composer()}
                 </div>
           </section>

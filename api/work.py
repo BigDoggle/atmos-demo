@@ -6,12 +6,13 @@ import secrets
 import time
 import task_cards as cards
 import versions
+import lifecycle
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 ROLES = ("Mike", "Emma", "Bob", "Alex", "David", "Iris", "Sarah", "Adrian")
-PUBLIC = "id,text,created_at,author,kind,run_id,version,sources,task_id"
+PUBLIC = "id,text,created_at,author,kind,run_id,version,sources,task_id,reply_to"
 PAGE = (
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -30,6 +31,7 @@ def initialize(db):
         "version": "INTEGER",
         "sources": "TEXT",
         "task_id": "INTEGER",
+        "reply_to": "INTEGER",
     }.items():
         if name not in columns:
             db.execute(f"ALTER TABLE messages ADD COLUMN {name} {spec}")
@@ -59,6 +61,7 @@ def initialize(db):
     with db:
         cards.initialize(db)
         versions.initialize(db)
+        lifecycle.initialize(db)
 
 
 def public_message(row):
@@ -91,20 +94,20 @@ def route(text, team):
 
 
 def promote(db):
-    if db.execute(
+    if lifecycle.paused(db) or db.execute(
         "SELECT 1 FROM runs WHERE status IN ('ready','running','interrupted','failed')"
     ).fetchone():
         return
     row = db.execute(
-        "SELECT * FROM runs WHERE status='queued' ORDER BY id LIMIT 1"
+        "SELECT * FROM runs WHERE status='queued' ORDER BY coalesce(queue_pos,id),id LIMIT 1"
     ).fetchone()
     if row:
-        msg = log(
-            db, row["id"], "user", "message", row["text"], operation=row["operation"]
-        )
-        db.execute(
-            "UPDATE runs SET status='ready',message_id=? WHERE id=?", (msg, row["id"])
-        )
+        start_run(db,row)
+
+
+def start_run(db,row):
+    msg = log(db,row["id"],"user","message",row["text"],operation=row["operation"])
+    db.execute("UPDATE runs SET status='ready',message_id=? WHERE id=?",(msg,row["id"]))
 
 
 def enqueue(db, operation, text, team, anchor):
@@ -115,9 +118,8 @@ def enqueue(db, operation, text, team, anchor):
     ).fetchone()
     if (
         old
-        and (old["text"] != text or old["team"] != team)
-        or legacy
-        and legacy["text"] != text
+        and ((old["original_text"] or old["text"]) != text or old["team"] != team)
+        or (not old and legacy and legacy["text"] != text)
     ):
         raise HTTPException(409, "操作标识已用于其他内容")
     if legacy:
@@ -128,7 +130,13 @@ def enqueue(db, operation, text, team, anchor):
                       VALUES(?,?,?,?,?,'queued')""",
             (operation, text, team, route(text, team), anchor),
         )
-        promote(db)
+        if lifecycle.paused(db) and not db.execute(
+            "SELECT 1 FROM runs WHERE status IN ('ready','running','interrupted','failed')"
+        ).fetchone():
+            # 暂停只挡住自动出队，用户仍可主动开始独立的一轮。
+            start_run(db,db.execute("SELECT * FROM runs WHERE operation=?",(operation,)).fetchone())
+        else:
+            promote(db)
     row = db.execute(
         "SELECT id,message_id FROM runs WHERE operation=?", (operation,)
     ).fetchone()
@@ -144,16 +152,16 @@ def enqueue(db, operation, text, team, anchor):
 def state(db):
     run = db.execute("""SELECT id,recipient,status FROM runs
                         WHERE status IN ('ready','running','interrupted','failed') ORDER BY id LIMIT 1""").fetchone()
-    queue = db.execute(
-        "SELECT id,text,recipient FROM runs WHERE status='queued' ORDER BY id"
-    )
+    queue = lifecycle.queue(db)
     active_tools = db.execute(
         "SELECT role,call_id,label FROM active_tools WHERE run_id=? ORDER BY rowid",
         (run["id"] if run else 0,),
     )
     return {
         "active": dict(run) if run else None,
-        "queue": [dict(r) for r in queue],
+        "queue": queue,
+        "paused": lifecycle.paused(db),
+        "questions": [q for q in lifecycle.questions(db,run["id"]) if q["answer"] is None] if run else [],
         "activeTools": [dict(r) for r in active_tools],
         "tasks": cards.summaries(db),
         **versions.state(db),
@@ -201,10 +209,12 @@ def claim(db):
         "pending": [dict(t) for t in pending],
         "reference": dict(reference) if reference else None,
         "savedVersion": saved,
+        "checkpoint": lifecycle.checkpoint(db,row["id"]) if row["touched"] is not None else None,
     }
 
 
 def interrupt(db, run):
+    db.execute("UPDATE queue_settings SET paused=1 WHERE id=1")
     db.execute("DELETE FROM active_tools WHERE run_id=?", (run,))
     db.execute("UPDATE runs SET status='interrupted',lease=NULL WHERE id=?", (run,))
     cards.pause_working(db, run, "执行中断，等待继续这轮")
@@ -222,6 +232,39 @@ def action(db, run, lease, op, data):
     role = data.get("role", row["recipient"])
     if role not in ROLES:
         raise HTTPException(422, "未知角色")
+    operation = data.pop("operation_id", None)
+    if operation and op in ("delegate","delivery","rework","ask_user","assess"):
+        return lifecycle.once(db, f"tool:{run}:{role}:{op}:{operation}", data,
+                              lambda: perform(db, row, run, role, op, data))
+    return perform(db, row, run, role, op, data)
+
+
+def perform(db, row, run, role, op, data):
+    if op == "guidance":
+        return lifecycle.guide(db,run,role)
+    if op == "guidance_seen":
+        db.executemany("UPDATE run_guidance SET seen=1 WHERE run=? AND role=? AND message=?",
+                       [(run,role,i) for i in data["ids"]])
+        return {}
+    if op == "ask_user":
+        q = db.execute("SELECT id FROM user_questions WHERE run=? AND role=? AND task IS ? AND answer IS NULL",
+                       (run,role,data.get("task"))).fetchone()
+        if q:
+            return q["id"]
+        question = log(db,run,role,"question",data["text"],task=data.get("task"))
+        db.execute("INSERT INTO user_questions(id,run,role,task) VALUES(?,?,?,?)",(question,run,role,data.get("task")))
+        return question
+    if op == "question_status":
+        q = db.execute("""SELECT m.text AS answer FROM user_questions q LEFT JOIN messages m ON m.id=q.answer
+                          WHERE q.id=? AND q.run=? AND q.role=?""",(data["id"],run,role)).fetchone()
+        if not q:
+            raise HTTPException(404,"原问题不存在")
+        return dict(q)
+    if op == "recovery_source":
+        owned = db.execute("SELECT id FROM versions WHERE id=? AND run_id=?", (data["version"],run)).fetchone()
+        return versions.source(db,owned[0]) if owned else None
+    if op == "checkpoint":
+        return lifecycle.checkpoint(db,run)
     if op == "heartbeat":
         return {}
     if op == "session":
@@ -278,7 +321,8 @@ def action(db, run, lease, op, data):
         return task
     if op == "task_inbox":
         return [dict(e) for e in db.execute("""SELECT e.id,e.task,e.kind,e.actor,e.body FROM task_inbox n
-                JOIN task_events e ON e.id=n.event WHERE n.role=? AND n.seen=0 ORDER BY e.id""", (role,))]
+                JOIN task_events e ON e.id=n.event JOIN agent_tasks t ON t.id=e.task
+                WHERE n.role=? AND n.seen=0 AND (e.kind!='delivery' OR t.run_id=?) ORDER BY e.id""", (role,run))]
     if op == "task_seen":
         db.executemany("UPDATE task_inbox SET seen=1 WHERE role=? AND event=?", [(role, i) for i in data["events"]])
         return {}
@@ -304,6 +348,9 @@ def action(db, run, lease, op, data):
                 cards.record(db, t["id"], "upstream_correction", role, f"上游任务 #{tid} · {body}", targets=[t["recipient"]])
         elif op == "rework":
             review = db.execute("SELECT * FROM reviews WHERE id=? AND run_id=? AND approved=0", (data["review"], run)).fetchone()
+            previous = db.execute("SELECT id FROM task_events WHERE task=? AND kind='rework' AND review=?",(tid,data["review"])).fetchone()
+            if previous and review and review["role"] == role:
+                return {"task":tid,"event":previous[0],"recipient":task["recipient"],"targets":[]}
             if (not review or review["role"] != role or tid not in cards.for_version(db, review["version"], run)
                     or task["status"] not in ("returned", "delivered")):
                 raise HTTPException(409, "返工需要关联本任务被退回的验收")
@@ -330,7 +377,28 @@ def action(db, run, lease, op, data):
         if op != "task_start":
             log(db, run, role, op, body, task=tid)
         return {"task": tid, "event": event, "recipient": task["recipient"], "targets": sorted(targets)}
+    if op == "delivery_reminder":
+        task = cards.get(db,data["task"])
+        if task["run_id"] != run or task["recipient"] != role or task["status"] not in ("working","assigned"):
+            return False
+        if db.execute("SELECT 1 FROM active_tools WHERE run_id=? AND role=?",(run,role)).fetchone():
+            return False
+        if db.execute("""SELECT 1 FROM task_events WHERE task=? AND kind='delivery_reminder' AND id>
+                (SELECT coalesce(max(id),0) FROM task_events WHERE task=? AND kind='rework')""",(task["id"],task["id"])).fetchone():
+            return False
+        cards.record(db,task["id"],"delivery_reminder","工作台","提醒成员登记交付或说明受阻")
+        return True
     if op == "delivery":
+        task = cards.get(db,data["task"])
+        if task["run_id"] != run or task["recipient"] != role:
+            raise HTTPException(409, "交付与当前任务不匹配")
+        prior = db.execute("""SELECT id,body,version FROM task_events WHERE task=? AND kind='delivery' AND id>
+                (SELECT coalesce(max(id),0) FROM task_events WHERE task=? AND kind='rework') ORDER BY id DESC LIMIT 1""",
+                           (task["id"],task["id"])).fetchone()
+        if prior:
+            if prior["body"] != data["text"] or prior["version"] != data.get("version"):
+                raise HTTPException(409,"本次尝试已经交付，请使用更正工具")
+            return {"delivered":True,"event":prior["id"]}
         cards.link_sources(db, data["task"], data.get("upstream", []), role)
         version = data.get("version")
         if version and not db.execute("SELECT 1 FROM versions WHERE id=? AND run_id=?", (version, run)).fetchone():
@@ -342,13 +410,16 @@ def action(db, run, lease, op, data):
         )
         if not found.rowcount:
             raise HTTPException(409, "交付与当前任务不匹配")
-        cards.record(db, data["task"], "delivery", role, data["text"], version)
+        delivery = cards.record(db, data["task"], "delivery", role, data["text"], version)
+        receiver = cards.get(db,data["task"])["sender"]
+        if receiver in ROLES:
+            db.execute("INSERT INTO task_inbox(event,role) VALUES(?,?)",(delivery,receiver))
         if version:
             last = db.execute("SELECT approved FROM reviews WHERE version=? AND run_id=? ORDER BY id DESC LIMIT 1", (version,run)).fetchone()
             if last:
                 db.execute("UPDATE agent_tasks SET status=? WHERE id=?", ("accepted" if last[0] else "returned",data["task"]))
         log(db, run, role, "delivery", data["text"], version, task=data["task"])
-        return {"delivered": True}
+        return {"delivered": True,"event":delivery}
     if op == "source":
         head = versions.head(db)
         return {**versions.source(db, head["version"]), "epoch": head["epoch"]}
@@ -505,6 +576,13 @@ def action(db, run, lease, op, data):
     if op == "finish":
         error = data.get("error")
         if not error:
+            # 入站消息和最终出队共用写锁；收尾瞬间发来的引导也必须先交给本轮。
+            pending = db.execute("SELECT coalesce(role,?) FROM run_guidance WHERE run=? AND seen=0 ORDER BY message LIMIT 1",(row["recipient"],run)).fetchone()
+            if pending:
+                saved = db.execute("SELECT max(id) FROM versions WHERE run_id=?",(run,)).fetchone()[0]
+                return {"continueRole":pending[0],"savedVersion":saved,"checkpoint":lifecycle.checkpoint(db,run)}
+            if db.execute("SELECT 1 FROM user_questions WHERE run=? AND answer IS NULL",(run,)).fetchone():
+                raise HTTPException(409,"本轮仍有澄清问题等待答复")
             current = db.execute(
                 "SELECT id FROM versions WHERE run_id=? ORDER BY id DESC LIMIT 1",
                 (run,),

@@ -991,7 +991,25 @@ a svg,
 .feed .system-notice { align-self: center; text-align: center; color: var(--quiet); font-size: 12px; margin: 6px 0; }
 .run-strip, .run-queue { font-size: 12px; padding: 5px 14px; color: var(--muted); }
 .run-strip button { margin-inline-start: 8px; color: var(--active); }
-.run-queue ol { margin: 4px 0; padding-inline-start: 18px; max-height: 90px; overflow: auto; }
+.run-controls { max-height:min(37dvh,310px); overflow:auto; flex-shrink:0; }
+.run-queue { border:1px solid var(--line); border-radius:14px; margin:2px 8px 5px; padding:6px 8px; }
+.run-queue header,.run-queue li,.run-queue form,.run-question form { display:flex; align-items:center; gap:3px; }
+.run-queue header>button:first-child { display:flex; align-items:center; gap:5px; margin-right:auto; }
+.run-queue ol { list-style:none; margin:4px 0 0; padding:0; }
+.run-queue li { min-height:35px; border-radius:8px; padding:2px 3px; background:var(--hover); margin-top:3px; }
+.run-queue button { padding:4px; border-radius:5px; color:inherit; }
+.run-queue button:hover,.run-question button:hover { background:var(--hover); }
+.run-queue button:disabled { opacity:.35; }
+.run-queue svg { width:14px; height:14px; }
+.queue-text { flex:1; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text); }
+.queue-grip { display:inline-flex; cursor:grab; }
+.run-queue form,.run-queue input,.run-question input { flex:1; min-width:0; }
+.run-queue input,.run-question input { background:var(--panel); border:1px solid var(--line); padding:5px; border-radius:6px; color:inherit; }
+.run-question { margin:3px 8px; padding:8px 12px; border:1px solid var(--line); border-radius:12px; font-size:13px; }
+.reply-reference { display:block; color:var(--muted); font-size:11px; }
+.run-question p { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.run-question button,.send-now { color:var(--active); font-size:12px; padding:4px 7px; }
+.run-question form { margin-top:5px; }
 .preview-holder:has(.version-strip) { flex-direction: column; }
 .version-strip { width: 100%; padding: 4px 10px; color: var(--muted); font-size: 12px; }
 .center-empty {

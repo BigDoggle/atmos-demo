@@ -10,6 +10,7 @@ import { applyChanges } from "./build.mjs";
 import { sandbox } from "./sandbox.mjs";
 import { roles, thinkingLevel, webSearchRoles } from "./capabilities.mjs";
 import { rolePrompt } from "./prompts.mjs";
+import { attachGuidance, waitForAnswer } from "./lifecycle.mjs";
 import { searchWeb } from "./web-search.mjs";
 const str = Type.String();
 const optional = Type.Optional;
@@ -20,7 +21,7 @@ const publicNote = optional(Type.String({
 }));
 const result = (value) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
-  details: {},
+  details: value?.handoffEvent ? {handoffEvent:value.handoffEvent} : {},
 });
 
 async function openMemory(role, call) {
@@ -58,8 +59,12 @@ export async function runTeam(job, runtime, model, call, signal) {
   if (!process.env.DEEPSEEK_API_KEY)
     throw Error("模型服务未配置 DEEPSEEK_API_KEY");
   let latestVersion = job.savedVersion || undefined;
-  let reviewedVersion;
-  let lastReview;
+  let lastReview = job.checkpoint?.review;
+  let reviewedVersion = lastReview?.version;
+  if (lastReview) {
+    lastReview.approved = Boolean(lastReview.approved);
+    lastReview.tasks = job.checkpoint.tasks.filter(t => t.version === reviewedVersion && t.status === "returned").map(t => t.id);
+  }
   let unsuccessfulBuilds = 0;
   let inspectionUnavailable = false;
   const sessionsInUse = new Map();
@@ -107,7 +112,7 @@ export async function runTeam(job, runtime, model, call, signal) {
       independentTopic = label === "NEW";
       historyRequired = !independentTopic;
     }
-    let directTask, blocked, deliveredVersion;
+    let directTask, blocked, deliveredVersion, handoffEvent;
     if (task) await call("task_start", { role, task });
     let consulted = false,
       delivered = "",
@@ -157,6 +162,12 @@ export async function runTeam(job, runtime, model, call, signal) {
         return rows;
       },
     );
+    if (!peerQuestion && purpose !== "summary")
+      tool("ask_user","等待用户澄清","当继续工作确实需要用户决定时，提出一个具体问题并等待此问题的回复。普通需求继续排队。",
+        {question:Type.String({minLength:1,maxLength:1500})},async ({question},operation_id) => {
+          const id = await call("ask_user",{role,task:task || directTask,text:question,operation_id});
+          return {question:id,answer:await waitForAnswer(call,role,id,signal)};
+        });
     if (webSearchRoles.includes(role)) {
       tool("web_search", "联网搜索", "用公开查询词检索网页，返回来源标题、网址及相关摘录。",
         { query: Type.String({ minLength: 1, maxLength: 400 }) },
@@ -309,8 +320,8 @@ export async function runTeam(job, runtime, model, call, signal) {
           "登记验收结论",
           "对照需求和本版证据，登记通过或未通过及理由。首版要求两个视口。",
           { version: integer, approved: Type.Boolean(), reason: str },
-          async (args) => {
-            const value = await call("assess", { role, ...args });
+          async (args,operation_id) => {
+            const value = await call("assess", { role, ...args,operation_id });
             reviewedVersion = args.version;
             lastReview = { ...args, ...value };
             return value;
@@ -434,11 +445,11 @@ export async function runTeam(job, runtime, model, call, signal) {
           acceptance: str,
           upstream: optional(Type.Array(integer, {description: "本次依赖的已交付任务编号，可从此前派工结果取得"})),
         },
-        async (args) => {
+        async (args,operation_id) => {
           if (!colleagues.includes(args.to))
             throw Error("无法向此成员派工");
           const goal = args.goal + "\n完成条件：" + args.acceptance;
-          const id = await call("delegate", { role, to: args.to, goal, upstream: args.upstream });
+          const id = await call("delegate", { role, to: args.to, goal, upstream: args.upstream,operation_id });
           return {task: id, ...await turn(args.to, goal, { task: id, from: role, historyRequired: true })};
         },
       );
@@ -457,9 +468,10 @@ export async function runTeam(job, runtime, model, call, signal) {
         "向派工人登记本任务的真实成果、检查和未验证项。",
         { summary: str, version: optional(Type.Integer({minimum:1,description:"复用本轮已有成果时填写实际版本"})),
           upstream:optional(Type.Array(integer,{description:"实际采用的上游正式任务编号"})) },
-        async ({ summary, version, upstream }) => {
+        async ({ summary, version, upstream },operation_id) => {
           if (delivered) return { delivered: true };
-          await call("delivery", { role, task, text: summary, upstream, version: version || built });
+          const receipt = await call("delivery", { role, task, text: summary, upstream, operation_id, version: version || built });
+          handoffEvent = receipt.event;
           delivered = summary;
           deliveredVersion = version || built;
           blocked = undefined;
@@ -516,6 +528,12 @@ export async function runTeam(job, runtime, model, call, signal) {
     const abort = () => {
       void session.abort();
     };
+    const guidance = canImplement ? attachGuidance(session,memory,role,call) : null;
+    // 派工结果已经作为工具回包进入接收者的 Pi 会话，此时才确认收讫。
+    const detachReceipt = session.agent.subscribe(async event => {
+      if (event.type === "message_end" && event.message.role === "toolResult" && event.message.details?.handoffEvent)
+        await call("task_seen",{role,events:[event.message.details.handoffEvent]});
+    });
     stopTurn = abort;
     signal.addEventListener("abort", abort, { once: true });
     const notices = [];
@@ -532,8 +550,14 @@ export async function runTeam(job, runtime, model, call, signal) {
       activeSessions.set(role, session);
       const updates = await call("task_inbox", {role});
       let input = task ? `${from || "工作台"} 交给你的正式任务 #${task}：\n${instruction}` : instruction;
+      for (const q of job.checkpoint?.questions || []) {
+        if (q.role !== role || (q.task ?? null) !== (task ?? null)) continue;
+        const answer = q.answer ?? await waitForAnswer(call,role,q.id,signal);
+        input += `\n原问题 #${q.id}：${q.text}\n用户答复：${answer}`;
+      }
       if (updates.length) input += "\n收到任务通知，请核对对本次工作的影响：\n" + updates.map(e => `#${e.task} ${e.actor}：${e.body}`).join("\n");
-      await session.prompt(historyRequired ? `你正在承接既有工作。先用 project_history 定位相关原文，再完成以下请求。\n\n${input}` : input);
+      if (historyRequired) input = `你正在承接既有工作。先用 project_history 定位相关原文，再完成以下请求。\n\n${input}`;
+      await session.prompt(guidance ? await guidance.prepare(input) : input);
       if (updates.length && !signal.aborted && session.state.messages.at(-1)?.stopReason !== "error")
         await call("task_seen", {role, events: updates.map(e => e.id)});
       if (terminalError) throw Error(terminalError);
@@ -544,7 +568,8 @@ export async function runTeam(job, runtime, model, call, signal) {
       if (
         task &&
         !delivered && !blocked &&
-        session.state.messages.at(-1)?.stopReason !== "error"
+        session.state.messages.at(-1)?.stopReason !== "error" &&
+        await call("delivery_reminder",{role,task})
       )
         await session.prompt(
           "正式任务尚无交付，请用 deliver 提交已有结果，或用 report_blocked 登记原因及等待对象。",
@@ -569,59 +594,79 @@ export async function runTeam(job, runtime, model, call, signal) {
       if (directTask && text) await call("delivery", {role, task: directTask, text, version: built});
       if (!task && !text) throw Error(role + " 未返回面向用户的结论");
       if (historyRequired && !consulted) throw Error(role + " 尚未核对交接上下文");
-      return { role, text: delivered || text, version: deliveredVersion || built };
+      return { role, text: delivered || text, version: deliveredVersion || built, handoffEvent };
     } finally {
+      detachReceipt();
+      guidance?.detach();
       activeSessions.delete(role);
       signal.removeEventListener("abort", abort);
       await Promise.all(notices);
       session.dispose();
     }
   }
-  for (const task of job.pending || [])
-    await turn(
-      task.recipient,
-      "继续原派工，先查已保存的版本与证据，补交已有结果。\n" + task.goal,
-      { task: task.id, from: task.sender, historyRequired: true },
-    );
-  const reply = await turn(
-    job.recipient,
-    job.resuming
-      ? "继续被中断的同一轮。先查原派工、交付和当前版本；已经完成的修改应直接核验。用户原话：" +
-          job.text
-      : job.text,
-  );
-  const reviewer = job.team ? "Mike" : "Alex";
-  let review;
-  async function reviewLatest() {
-    return turn(
-      reviewer,
-      `请查阅 R${job.id} 的交付和 V${latestVersion} 的证据，必要时使用 check_preview 后调用 assess_version 登记验收。此步仅评审。`,
-      { purpose: "review", historyRequired: reviewer !== reply.role },
-    );
+  if (job.continueRole) {
+    const reply = await turn(job.continueRole,"处理刚刚送达的本轮追加指令，并完成相应工作。");
+    // 引导可能要求实际修改，继续走与普通任务相同的验收出口。
+    return finalize(reply);
   }
-  if (latestVersion && reviewedVersion !== latestVersion) {
-    await call("say", { role: reply.role, kind: "progress", text: reply.text, version: latestVersion });
-    review = await reviewLatest();
+  if (job.resuming && latestVersion) {
+    const snapshot = await call("recovery_source",{version:latestVersion});
+    if (snapshot?.status === "saved") {
+      let bundle;
+      try { bundle = await sandbox("build",{files:snapshot.files}); }
+      catch (error) { bundle = {error:String(error.message || error).slice(0,2500)}; }
+      await call("build",{role:"Alex",version:latestVersion,...bundle});
+    }
   }
-  // 返工沿原工程任务继续；退回的版本、证据和理由仍然可见。
-  for (let attempt = 0; attempt < 2 && lastReview?.approved === false && reviewedVersion === latestVersion; attempt++) {
-    const decision = lastReview;
-    const task = decision.tasks?.[0];
-    if (!task) break;
-    const reopened = await call("rework", {role: reviewer, task, review: decision.review});
-    const fix = await turn(reopened.recipient, `验收退回 V${decision.version}。结合原任务和本版证据处理：${decision.reason}`,
-      {task, from: reopened.recipient === reviewer ? undefined : reviewer, historyRequired:true});
-    if (fix.status || !fix.version) break;
-    review = await reviewLatest();
-    if (decision.review === lastReview?.review) break;
+  // 一个成员等用户回答时，其他已派出的独立任务仍可恢复。同一角色由 turn 串行打开会话。
+  const resumed = await Promise.allSettled((job.pending || []).map(task => turn(
+    task.recipient,
+    "继续原派工，先查已保存的版本与证据，补交已有结果。\n" + task.goal,
+    {task:task.id, from:task.sender, historyRequired:true},
+  )));
+  const failure = resumed.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+  const checkpoint = job.resuming ? await call("checkpoint",{}) : null;
+  const fullyDelivered = checkpoint?.tasks.length && checkpoint.tasks.every(t => ["delivered","accepted","returned"].includes(t.status));
+  const reply = await turn(job.recipient, checkpoint
+    ? `接续原轮次，核对下面已有的派工与交付，直接使用成员返回的结果。用户原话：${job.text}\n${JSON.stringify(checkpoint)}`
+    : job.text, {purpose:fullyDelivered && latestVersion ? "summary" : "direct", historyRequired:Boolean(checkpoint)});
+  return finalize(reply);
+
+  async function finalize(reply) {
+    const reviewer = job.team ? "Mike" : "Alex";
+    let review;
+    async function reviewLatest() {
+      return turn(
+        reviewer,
+        `请查阅 R${job.id} 的交付和 V${latestVersion} 的证据，必要时使用 check_preview 后调用 assess_version 登记验收。此步仅评审。`,
+        { purpose: "review", historyRequired: reviewer !== reply.role },
+      );
+    }
+    if (latestVersion && reviewedVersion !== latestVersion) {
+      await call("say", { role: reply.role, kind: "progress", text: reply.text, version: latestVersion });
+      review = await reviewLatest();
+    }
+    // 返工沿原工程任务继续；退回的版本、证据和理由仍然可见。
+    for (let attempt = 0; attempt < 2 && lastReview?.approved === false && reviewedVersion === latestVersion; attempt++) {
+      const decision = lastReview;
+      const task = decision.tasks?.[0];
+      if (!task) break;
+      const reopened = await call("rework", {role: reviewer, task, review: decision.review});
+      const fix = await turn(reopened.recipient, `验收退回 V${decision.version}。结合原任务和本版证据处理：${decision.reason}`,
+        {task, from: reopened.recipient === reviewer ? undefined : reviewer, historyRequired:true});
+      if (fix.status || !fix.version) break;
+      review = await reviewLatest();
+      if (decision.review === lastReview?.review) break;
+    }
+    if (review) {
+      if (reviewer === reply.role) return { ...review, version: latestVersion };
+      await call("say", { role: reviewer, kind: "progress", text: review.text, version: latestVersion });
+      const summary = await turn(reply.role,
+        `用户原话：${job.text}\n${reviewer} 对 V${latestVersion} 的验收结果：${review.text}\n结合结果，直接回答用户原先的请求。`,
+        { purpose: "summary" });
+      return { ...summary, version: latestVersion };
+    }
+    return { ...reply, version: latestVersion };
   }
-  if (review) {
-    if (reviewer === reply.role) return { ...review, version: latestVersion };
-    await call("say", { role: reviewer, kind: "progress", text: review.text, version: latestVersion });
-    const summary = await turn(reply.role,
-      `用户原话：${job.text}\n${reviewer} 对 V${latestVersion} 的验收结果：${review.text}\n结合结果，直接回答用户原先的请求。`,
-      { purpose: "summary" });
-    return { ...summary, version: latestVersion };
-  }
-  return { ...reply, version: latestVersion };
 }

@@ -13,6 +13,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 import work
+import lifecycle
 import versions
 from pydantic import BaseModel, Field, field_validator
 
@@ -105,12 +106,47 @@ def recover(run: int, decision: str, request: Request):
         raise HTTPException(403, "来源与工作台不匹配")
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if decision=="stop":
+            tools = db.execute("SELECT role,label FROM active_tools WHERE run_id=? ORDER BY rowid",(run,)).fetchall()
+            if not db.execute("UPDATE runs SET status='stopped',lease=NULL WHERE id=? AND status IN ('ready','running')",(run,)).rowcount:
+                raise HTTPException(409,"任务状态已变化")
+            db.execute("UPDATE queue_settings SET paused=1 WHERE id=1")
+            db.execute("DELETE FROM active_tools WHERE run_id=?",(run,))
+            note = "用户停止执行" + (" · " + "、".join(t["role"]+" "+t["label"] for t in tools) if tools else "")
+            work.cards.pause_working(db,run,note)
+            work.log(db,run,"system","status",note+"，队列已暂停。")
+            return work.state(db)
         if decision not in ("resume", "skip") or not db.execute(
             "UPDATE runs SET status=? WHERE id=? AND status IN ('failed','interrupted')",
             ("ready" if decision == "resume" else "stopped", run)).rowcount:
             raise HTTPException(409, "任务状态已变化")
         work.log(db, run, "system", "status", "继续这轮" if decision == "resume" else "已结束这轮")
         work.promote(db)
+        return work.state(db)
+
+
+class QueueCommand(BaseModel):
+    operation_id: UUID
+    action: Literal["pause","play","edit","remove","move","send_item","guide","answer"]
+    run: int | None = Field(default=None,gt=0)
+    item: int | None = Field(default=None,gt=0)
+    before: int | None = Field(default=None,gt=0)
+    question: int | None = Field(default=None,gt=0)
+    text: str = Field(default="",max_length=2000)
+    expected: str | None = Field(default=None,max_length=2000)
+
+
+@app.post("/api/queue")
+def update_queue(body: QueueCommand, request: Request):
+    workspace_request(request)
+    data = body.model_dump(exclude={"operation_id"})
+    data["text"] = data["text"].strip()
+    if body.action in ("guide","answer","edit") and not data["text"]:
+        raise HTTPException(422,"请输入内容")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        lifecycle.once(db,"user:"+str(body.operation_id),data,
+                       lambda: lifecycle.control(db,body.action,data,work.log,work.promote,work.route,work.start_run))
         return work.state(db)
 
 

@@ -74,10 +74,15 @@ async function work() {
         const controller = new AbortController();
         const heartbeat = setInterval(() => {
           call("heartbeat", {}).catch(() => controller.abort());
-        }, 10000);
+        }, 2000);
         try {
-          const reply = await runTeam(job, registry, model, call, controller.signal);
-          await call("finish", reply);
+          let current = job;
+          for (;;) {
+            const reply = await runTeam(current,registry,model,call,controller.signal);
+            const result = await call("finish",reply);
+            if (!result.continueRole) break;
+            current = {...job,pending:[],resuming:false,...result};
+          }
         } catch (e) {
           await call("finish", { error: String(e.message || e).slice(0, 500) });
         } finally {

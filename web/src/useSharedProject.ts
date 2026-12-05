@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Head } from "./useVersionEditor";
 
 export type WebSource = { title: string; url: string };
-export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; run_id?: number | null; version?: number | null; sources?: WebSource[]; task_id?: number | null };
+export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; reply_to?:number|null; run_id?: number | null; version?: number | null; sources?: WebSource[]; task_id?: number | null };
 export type TaskSummary = {id:number; run_id:number; sender:string; recipient:string; goal:string; status:string; revision:number};
+export type QueueAction = "pause"|"play"|"move"|"edit"|"remove"|"send_item"|"guide"|"answer";
+export type QueueInput = {item?:number;run?:number;before?:number|null;text?:string;expected?:string;question?:number};
 export type Execution = {
+  paused?: boolean;
+  questions?: {id:number;role:string;text:string;task:number|null}[];
   active: {id: number; recipient: string; status: string} | null;
   queue: {id:number; text:string; recipient:string}[];
   activeTools?: {role:string; call_id:string; label:string}[];
@@ -30,6 +34,7 @@ export function useSharedProject() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState<{ text: string; id: string; team:boolean; anchor:number }>();
+  const pendingControls = useRef(new Map<string,string>());
   const [retry, setRetry] = useState(0);
 
   useLayoutEffect(() => {
@@ -50,6 +55,16 @@ export function useSharedProject() {
   useEffect(() => {
     let alive = true;
     let events: EventSource | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let backoff = 800;
+    let hadSnapshot = false;
+    function reconnect() {
+      if (!alive || timer !== undefined) return;
+      events?.close();
+      setSync("重新连接中");
+      timer = setTimeout(()=>{timer=undefined;void connect();},backoff);
+      backoff = Math.min(backoff*2,5000);
+    }
     async function connect() {
       try {
         const response = await fetch("/api/project", { signal: AbortSignal.timeout(20000) });
@@ -60,16 +75,19 @@ export function useSharedProject() {
         setItems(project.messages);
         setExecution(project.execution ?? idle);
         setHistoryReady(true);
+        hadSnapshot = true;
         events = new EventSource("/api/events?after=" + project.cursor);
-        events.onopen = () => setSync("已同步");
-        events.onerror = () => setSync("重新连接中");
+        events.onopen = () => {backoff=800;setSync("已同步");};
+        // 重启窗口可能返回 502，此时原生 EventSource 会永久关闭。重读带游标的快照再订阅。
+        events.onerror = reconnect;
         events.onmessage = (event) => receive(JSON.parse(event.data));
         events.addEventListener("execution", event => {
           const next:Execution = JSON.parse(event.data);
           setExecution(old => (next.historyRevision ?? 0) < (old.historyRevision ?? 0) ? old : next);
         });
       } catch {
-        if (alive) setSync("连接失败");
+        if (alive && hadSnapshot) reconnect();
+        else if (alive) setSync("连接失败");
       }
     }
     void connect();
@@ -81,6 +99,7 @@ export function useSharedProject() {
       .catch(() => {});
     return () => {
       alive = false;
+      clearTimeout(timer);
       events?.close();
     };
   }, [retry]);
@@ -113,13 +132,36 @@ export function useSharedProject() {
     }
   }
 
+  async function control(action:QueueAction, data:QueueInput = {}) {
+    // 网络结果未知时复用同一编号；双击及跨端竞争由数据库事务裁定。
+    const key = JSON.stringify([action,data]);
+    const id = pendingControls.current.get(key) ?? crypto.randomUUID();
+    pendingControls.current.set(key,id);
+    try {
+      const res = await fetch("/api/queue",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action,...data,operation_id:id})});
+      if (!res.ok) {
+        if (res.status < 500) pendingControls.current.delete(key);
+        throw Error((await res.json()).detail || "队列操作失败");
+      }
+      pendingControls.current.delete(key);
+      setError("");
+      // 共享状态由同一 SSE 流顺序应用，避免慢到的 HTTP 回复倒退队列。
+      return true;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "未确认队列操作，请重试。");
+      return false;
+    }
+  }
+
   return {
+    control,
     items,
     historyReady,
     preview: preview && execution.previewVersion ? preview.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
     execution,
     updateHead,
-    recover: async (decision: "resume" | "skip") => {
+    recover: async (decision: "resume" | "skip" | "stop") => {
       if (!execution.active) return;
       try {
         const response = await fetch("/api/runs/"+execution.active.id+"/"+decision,{method:"POST"});

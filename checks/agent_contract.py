@@ -68,6 +68,9 @@ with db:
     work.action(db, recovered["id"], recovered["lease"], "finish", {"role": "Alex", "text": "最终答复"})
 final = db.execute("SELECT id,author FROM messages WHERE kind='reply'").fetchone()
 assert final and final["author"] == "Alex"
+assert work.state(db)["paused"] and work.state(db)["active"] is None
+with db:
+    work.lifecycle.control(db,"play",{},work.log,work.promote,work.route,work.start_run)
 with db:
     next_run = work.claim(db)
 assert next_run["recipient"] == "Alex" and next_run["anchor"] == first["id"]
@@ -101,6 +104,9 @@ def act(op, role, **args):
 
 first_task = db.execute("SELECT id FROM agent_tasks WHERE run_id=?", (job["id"],)).fetchone()[0]
 act("delivery", "Bob", task=first_task, text="采用两个入口")
+outbox = act("task_inbox","Alex")
+assert any(e["kind"]=="delivery" and e["task"]==first_task for e in outbox)
+act("task_seen","Alex",events=[e["id"] for e in outbox])
 t1, t2 = (act("delegate","Mike",to="Alex",goal=g,upstream=[first_task]) for g in ("入口一","入口二"))
 for tid in (t1,t2):
     act("task_start","Alex",task=tid)
