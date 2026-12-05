@@ -19,6 +19,10 @@
     }
     handle {
         try_files {path} /index.html
+        # 只对可信的工作台入口注入预览地址，并压缩内联的首屏样式和标记。
+        @shell path / /index.html
+        encode @shell zstd gzip
+        templates @shell
         file_server
     }
 }

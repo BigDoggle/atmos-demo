@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build && node prerender.mjs"
   },
   "dependencies": {
     "@codemirror/lang-css": "6.3.1",

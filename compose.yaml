@@ -11,6 +11,7 @@ services:
     environment:
       WORKBENCH_SITE: ${WORKBENCH_SITE:-http://:80}
       PREVIEW_SITE: ${PREVIEW_SITE:-http://:8081}
+      PREVIEW_ORIGIN: ${PREVIEW_ORIGIN:-http://localhost:18081}
       WORKBENCH_ORIGIN: ${WORKBENCH_ORIGIN:-http://localhost:18080}
     volumes:
       - certificates:/data

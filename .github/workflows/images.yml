@@ -42,6 +42,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/browser"
           "$RUNNER_TEMP/browser/bin/pip" install -q playwright==1.58.0
           "$RUNNER_TEMP/browser/bin/python" checks/browser.py http://localhost:18080 --chrome "$(command -v google-chrome)" --write-message "CI 同步验证"
+          "$RUNNER_TEMP/browser/bin/python" checks/progressive_loading.py http://localhost:18080 --chrome "$(command -v google-chrome)"
           docker compose restart api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://localhost:18080/api/project |
             jq -e 'any(.messages[]; .text == "CI 同步验证")'

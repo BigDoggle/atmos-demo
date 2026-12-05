@@ -5,7 +5,7 @@ import {
   type CSSProperties,
   type FormEvent,
 } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot } from "react-dom/client";
 import {
   ArrowLeft,
   ArrowUp,
@@ -48,6 +48,7 @@ import {
   Overview,
 } from "./WorkspaceViews";
 import { useSharedProject } from "./useSharedProject";
+import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
 import {
   Avatar,
   Dialog,
@@ -78,7 +79,7 @@ const views = [
   { id: "assets", name: "素材", icon: FolderOpen },
 ] as const;
 
-function Workbench() {
+export function Workbench() {
   const project = useSharedProject();
   const [view, setView] = useState<View>("preview");
   const [popup, setPopup] = useState<Popup>(null);
@@ -88,6 +89,8 @@ function Workbench() {
   const [chat, setChat] = useState(true);
   const [history, setHistory] = useState(false);
   const [mobileWork, setMobileWork] = useState(false);
+  const [previewOpened, setPreviewOpened] = useState(false);
+  const [viewportWidth, setViewportWidth] = useState(1024);
   const [phone, setPhone] = useState(false);
   const [reload, setReload] = useState(0);
   const [task, setTask] = useState(true);
@@ -107,6 +110,16 @@ function Workbench() {
   const keepBottom = useRef(true);
   const form = useRef<HTMLFormElement>(null);
   const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
+
+  useEffect(() => {
+    function resizeViewport() {
+      setViewportWidth(window.innerWidth);
+      if (window.matchMedia("(min-width: 741px)").matches) setPreviewOpened(true);
+    }
+    resizeViewport();
+    window.addEventListener("resize", resizeViewport);
+    return () => window.removeEventListener("resize", resizeViewport);
+  }, []);
 
   useEffect(() => {
     const dismiss = (e: PointerEvent) => {
@@ -130,6 +143,7 @@ function Workbench() {
       feed.current.scrollTop = feed.current.scrollHeight;
   }, [project.items, home, mobileWork, chat]);
   function pick(next: View) {
+    if (next === "preview") setPreviewOpened(true);
     setView(next);
     setHome(false);
     setMobileWork(true);
@@ -244,7 +258,7 @@ function Workbench() {
               e.nativeEvent.keyCode !== 229
             ) {
               e.preventDefault();
-              if (project.draft.trim() && project.preview)
+              if (project.draft.trim() && project.historyReady)
                 form.current?.requestSubmit();
             }
           }}
@@ -308,7 +322,7 @@ function Workbench() {
             title="发送 · Enter"
             aria-label="发送留言"
             className="send round"
-            disabled={!project.draft.trim() || project.busy || !project.preview}
+            disabled={!project.draft.trim() || project.busy || !project.historyReady}
           >
             <ArrowUp size={18} />
           </button>
@@ -387,6 +401,7 @@ function Workbench() {
   const layoutStyle = width
     ? ({ "--chat-width": width + "px" } as CSSProperties)
     : undefined;
+  const previewUrl = previewOpened ? project.preview : "";
   return (
     <main
       className={
@@ -529,13 +544,25 @@ function Workbench() {
                   className="feed"
                   ref={feed}
                   aria-live="polite"
+                  aria-busy={!project.historyReady && project.sync !== "连接失败"}
                   onScroll={(e) => {
                     const n = e.currentTarget;
                     keepBottom.current =
                       n.scrollHeight - n.scrollTop - n.clientHeight < 56;
                   }}
                 >
-                  {project.items.length ? (
+                  {!project.historyReady ? (
+                    project.sync === "连接失败" ? (
+                      <div className="panel-retry">
+                        <p>未能读取对话记录</p>
+                        <button className="pill" onClick={project.retryConnection}>
+                          重新获取对话
+                        </button>
+                      </div>
+                    ) : (
+                      <ChatSkeleton />
+                    )
+                  ) : project.items.length ? (
                     project.items.map((item, i) => {
                       const d = new Date(item.created_at);
                       const date = d.toLocaleDateString("zh-CN", {
@@ -592,13 +619,13 @@ function Workbench() {
               aria-valuemax={Math.max(
                 500,
                 Math.round(
-                  (stage.current?.clientWidth ?? window.innerWidth) * 0.6,
+                  (stage.current?.clientWidth ?? viewportWidth) * 0.6,
                 ),
               )}
               aria-valuenow={
                 width ||
                 Math.round(
-                  Math.max(290, Math.min(500, window.innerWidth * 0.326)),
+                  Math.max(290, Math.min(500, viewportWidth * 0.326)),
                 )
               }
               onPointerDown={(e) => {
@@ -798,24 +825,11 @@ function Workbench() {
                 hidden={view !== "preview"}
                 className={"preview-holder " + (phone ? "phone" : "")}
               >
-                {project.preview ? (
-                  <iframe
-                    key={reload}
-                    title="独立应用预览"
-                    src={project.preview}
-                    sandbox="allow-scripts"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <div className="center-empty">
-                    <Monitor />
-                    <p>
-                      {project.sync === "连接失败"
-                        ? "预览暂不可用"
-                        : "正在准备预览"}
-                    </p>
-                  </div>
-                )}
+                <PreviewPanel
+                  key={previewUrl + ":" + reload}
+                  url={previewUrl}
+                  onRetry={() => setReload((n) => n + 1)}
+                />
               </div>
               {view === "overview" && (
                 <Overview
@@ -872,4 +886,8 @@ function Workbench() {
     </main>
   );
 }
-createRoot(document.getElementById("root")!).render(<Workbench />);
+if (!import.meta.env.SSR) {
+  const root = document.getElementById("root")!;
+  if (root.hasChildNodes()) hydrateRoot(root, <Workbench />);
+  else createRoot(root).render(<Workbench />);
+}

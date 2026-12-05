@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
 
 type Message = { id: number; text: string; created_at: string };
 type Snapshot = { messages: Message[]; cursor: number; preview: string };
@@ -6,6 +6,7 @@ type Runtime = { runtime: string; model: string; key_configured: boolean };
 
 export function useSharedProject() {
   const [items, setItems] = useState<Message[]>([]);
+  const [historyReady, setHistoryReady] = useState(false);
   const [preview, setPreview] = useState("");
   const [runtime, setRuntime] = useState<Runtime>();
   const [sync, setSync] = useState("连接中");
@@ -15,6 +16,13 @@ export function useSharedProject() {
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState<{ text: string; id: string }>();
   const [retry, setRetry] = useState(0);
+
+  useLayoutEffect(() => {
+    const configured = document.querySelector<HTMLMetaElement>('meta[name="preview-origin"]')?.content;
+    if (configured && /^https?:\/\//.test(configured)) setPreview(configured);
+    // 静态 HTML 已可输入。接管时读取原生输入框，保留用户较早键入的内容。
+    setDraft(document.querySelector<HTMLTextAreaElement>(".composer textarea")?.value ?? "");
+  }, []);
 
   function receive(message: Message) {
     setItems((old) =>
@@ -29,12 +37,13 @@ export function useSharedProject() {
     let events: EventSource | undefined;
     async function connect() {
       try {
-        const response = await fetch("/api/project");
+        const response = await fetch("/api/project", { signal: AbortSignal.timeout(20000) });
         if (!response.ok) throw Error();
         const project: Snapshot = await response.json();
         if (!alive) return;
         setPreview(project.preview);
         setItems(project.messages);
+        setHistoryReady(true);
         events = new EventSource("/api/events?after=" + project.cursor);
         events.onopen = () => setSync("已同步");
         events.onerror = () => setSync("重新连接中");
@@ -85,10 +94,14 @@ export function useSharedProject() {
 
   return {
     items,
+    historyReady,
     preview,
     runtime,
     sync,
-    retryConnection: () => setRetry((n) => n + 1),
+    retryConnection: () => {
+      setSync("连接中");
+      setRetry((n) => n + 1);
+    },
     draft,
     setDraft,
     busy,

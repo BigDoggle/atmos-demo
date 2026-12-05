@@ -823,7 +823,14 @@ a svg,
   justify-content: center;
   background: var(--surface);
 }
+.preview-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
 .preview-holder iframe {
+  display: block;
   width: 100%;
   height: 100%;
   border: 0;
@@ -833,10 +840,57 @@ a svg,
   background: #101010;
   padding: 20px 12px;
 }
-.preview-holder.phone iframe {
+.preview-holder.phone .preview-stage {
   width: min(360px, 100%);
   max-height: 800px;
   border-radius: 36px;
+}
+.skeleton i {
+  display: block;
+  background: var(--line);
+  border-radius: 6px;
+}
+.skeleton {
+  animation: skeleton-pulse 1.6s ease-in-out infinite alternate;
+}
+@keyframes skeleton-pulse {
+  from { opacity: .5; }
+  to { opacity: .92; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton { animation: none; }
+}
+.chat-skeleton {
+  display: grid;
+  gap: 20px;
+  margin: 4px 0;
+}
+.chat-skeleton .sk-date { width: 54px; height: 10px; justify-self: center; }
+.chat-skeleton .sk-bubble {
+  width: 57%; height: 38px; justify-self: end; border-radius: 13px 4px 13px 13px;
+}
+.chat-skeleton .short { width: 38%; }
+.sk-reply { display: flex; align-items: flex-start; gap: 10px; }
+.sk-reply .sk-avatar { width: 28px; height: 28px; border-radius: 50%; }
+.sk-reply > div { width: 64%; }
+.sk-reply > div i { height: 9px; margin: 6px 0 10px; }
+.sk-reply > div i:first-child { width: 36%; }
+.sk-reply > div i:last-child { width: 75%; }
+.preview-cover {
+  position: absolute; inset: 0; background: var(--surface); overflow: hidden;
+}
+.preview-skeleton { max-width: 1040px; margin: auto; padding: clamp(16px, 4%, 48px); }
+.preview-skeleton header { display: flex; align-items: center; justify-content: space-between; }
+.preview-skeleton header i { width: 18%; height: 17px; }
+.preview-skeleton header i + i { width: 12%; height: 26px; border-radius: 18px; }
+.sk-title { margin: 9% 0 5%; }
+.sk-title i { width: 45%; height: 25px; }
+.sk-title i + i { width: 64%; height: 10px; margin-top: 14px; }
+.sk-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3%; }
+.sk-cards i, .preview-skeleton .sk-block { height: clamp(62px, 13vh, 140px); border-radius: 12px; }
+.preview-skeleton .sk-block { height: 22vh; margin-top: 3%; }
+.panel-retry {
+  margin: auto; display: grid; place-content: center; justify-items: center; gap: 12px; color: var(--muted);
 }
 .center-empty {
   display: flex;
