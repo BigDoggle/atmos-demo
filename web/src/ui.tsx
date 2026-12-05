@@ -51,13 +51,41 @@ export function Mark() {
 
 export function Avatar({ index }: { index: number }) {
   return (
-    <span aria-hidden="true" className={"avatar face-" + index}>
-      <span className="face">
-        <i />
-        <b />
-      </span>
-    </span>
+    <span aria-hidden="true" className="avatar" data-member={members[index][0]}
+      style={{ backgroundPosition: `${(index % 4) * 100 / 3}% ${Math.floor(index / 4) * 100}%` }} />
   );
+}
+
+// 与服务端点名使用相同的词边界，允许中文紧邻名字，同时避开邮箱和较长的英文单词。
+const memberToken = new RegExp(
+  `(?<![A-Za-z0-9_@])(@(?:${members.map(([name]) => name).join("|")}))(?![A-Za-z0-9_])`, "gi",
+);
+
+export type DraftComposition = { value: string; start: number; end: number };
+
+export function MentionText({ text, editing = false, composition }: {
+  text: string; editing?: boolean; composition?: DraftComposition | null;
+}) {
+  // 拼音可能紧挨一个已有名字。只对已确认的文字识别成员，由原生输入框绘制正在组的词。
+  const committed = composition?.value ?? text;
+  const parts: ReactNode[] = [];
+  let cursor = 0;
+  for (const match of committed.matchAll(memberToken)) {
+    const name = match[0];
+    let start = match.index;
+    if (composition) {
+      if (start >= composition.end) start += text.length - committed.length;
+      else if (start + name.length > composition.start) continue;
+    }
+    if (start < cursor || !text.startsWith(name, start)) continue;
+    const badge = <span key={start} className="member-mention">{name}</span>;
+    // 标签保留原文宽度，让相邻正文与原生光标对齐。
+    parts.push(text.slice(cursor, start), editing
+      ? <span key={start} className="mention-slot" data-token={name}>{badge}</span>
+      : badge);
+    cursor = start + name.length;
+  }
+  return <>{parts}{text.slice(cursor)}</>;
 }
 
 export function Dialog({

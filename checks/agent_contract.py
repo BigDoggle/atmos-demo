@@ -88,3 +88,40 @@ assert (
     == 1
 )
 print("PASS 旧留言、路由、请求重放、队列接续及中断租约")
+
+# 一版可以交付给两项任务，后到的检查不能改写早先的验收依据。
+with db:
+    db.execute("UPDATE runs SET status='ready' WHERE id=?", (next_run["id"],))
+with db:
+    job = work.claim(db)
+
+def act(op, role, **args):
+    with db:
+        return work.action(db, job["id"], job["lease"], op, {"role":role, **args})
+
+first_task = db.execute("SELECT id FROM agent_tasks WHERE run_id=?", (job["id"],)).fetchone()[0]
+act("delivery", "Bob", task=first_task, text="采用两个入口")
+t1, t2 = (act("delegate","Mike",to="Alex",goal=g,upstream=[first_task]) for g in ("入口一","入口二"))
+for tid in (t1,t2):
+    act("task_start","Alex",task=tid)
+v = act("save","Alex",base=0,files={"src/App.tsx":"export default function App(){return null}"},task=t1)["id"]
+for tid in (t1,t2):
+    act("delivery","Alex",task=tid,text="已交付",version=v)
+fail = act("check","Alex",version=v,viewport="mobile",report={"ok":False},image="")
+decision = act("assess","Alex",version=v,approved=False,reason="入口没有响应")
+assert set(decision["tasks"]) == {t1,t2}
+act("check","Alex",version=v,viewport="mobile",report={"ok":True},image="")
+for tid in (t1,t2):
+    card = work.cards.detail(db,tid)
+    assert card["versions"][0]["reviews"][0]["checks"] == [fail] and card["upstream"] == [first_task]
+notice = act("correction","Bob",task=first_task,text="依据更新，第二个入口需要保留")
+assert notice["targets"] == ["Alex","Mike"]
+assert [e["id"] for e in act("task_inbox","Alex")] == [notice["event"]]
+act("task_seen","Alex",events=[notice["event"]])
+assert not act("task_inbox","Alex")
+act("rework","Alex",task=t1,review=decision["review"])
+act("blocked","Alex",task=t1,text="等待确定入口地址",waiting_for="用户")
+assert work.cards.detail(db,t1)["status"] == "blocked"
+work.initialize(db)
+assert work.cards.detail(db,t1)["versions"][0]["reviews"][0]["checks"] == [fail]
+print("PASS 上游更正、任务受阻、同版逐项交付与不可变验收依据")

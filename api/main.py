@@ -121,6 +121,13 @@ def version_source(version: int):
         return {**dict(row), "files": json.loads(row["files"])}
 
 
+@app.get("/api/tasks/{task}")
+def task_card(task: int):
+    with closing(connect()) as db:
+        db.execute("BEGIN")
+        return work.cards.detail(db, task)
+
+
 # 内网工作进程使用单轮租约。公网代理只开放 /api 与预览的三种静态产物。
 @app.post("/internal/claim")
 def claim():

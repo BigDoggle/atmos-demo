@@ -1,6 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
-import { Brain, CheckCircle2, ChevronDown, FileCode2, FileSearch, GitBranch, Globe, Handshake, History, ListChecks, MonitorCheck, Wrench } from "lucide-react";
-import { Avatar, members } from "./ui";
+import { Brain, Check, CheckCircle2, ChevronDown, Copy, FileCode2, FileSearch, GitBranch, Globe, Handshake, History, ListChecks, MonitorCheck, Wrench } from "lucide-react";
+import { Avatar, members, MentionText } from "./ui";
 import type { Execution, Message, WebSource } from "./useSharedProject";
 import type { MarkdownProps } from "./MessageMarkdown";
 
@@ -88,6 +88,10 @@ function stepLabel(m: Message) {
       return [History, "查阅记录"] as const;
     case "handoff": return [GitBranch, "分派任务"] as const;
     case "delivery": return [Handshake, "成员交付"] as const;
+    case "blocked": return [ListChecks, "成员受阻"] as const;
+    case "pending": return [ListChecks, "待处理"] as const;
+    case "correction": return [ListChecks, "更正交付"] as const;
+    case "rework": return [Wrench, "返工"] as const;
     case "consultation": return [GitBranch, "请教成员"] as const;
     case "advice": return [Handshake, "成员答复"] as const;
     case "version": return [FileCode2, "保存源码"] as const;
@@ -99,7 +103,16 @@ function stepLabel(m: Message) {
   }
 }
 
-function AgentTurn({ block, sources, historyEnd, fresh }: { block: AgentBlock; sources: WebSource[]; historyEnd: number; fresh: boolean }) {
+function CopyReply({text}:{text:string}) {
+  const [state,setState]=useState<"idle"|"done"|"error">("idle");
+  useEffect(()=>{if(state!=="idle"){const timer=setTimeout(()=>setState("idle"),2000);return ()=>clearTimeout(timer);}},[state]);
+  return <div className="reply-actions"><button type="button" aria-label="复制回复" title="复制回复" onClick={async()=>{
+    try { await navigator.clipboard.writeText(text); setState("done"); } catch { setState("error"); }
+  }}>{state==="done"?<Check size={14}/>:<Copy size={14}/>}</button>
+    <span aria-live="polite">{state==="done"?"已复制":state==="error"?"复制失败，请选中正文复制":""}</span></div>;
+}
+
+function AgentTurn({ block, sources, historyEnd, fresh, openTask }: { block: AgentBlock; sources: WebSource[]; historyEnd: number; fresh: boolean; openTask:(id:number)=>void }) {
   const [toggle, setToggle] = useState<{ working: boolean; open: boolean }>();
   const open = toggle?.working === block.working ? toggle.open : block.working;
   const body = useRef<HTMLDivElement>(null);
@@ -126,9 +139,12 @@ function AgentTurn({ block, sources, historyEnd, fresh }: { block: AgentBlock; s
   }, [block.run, replyId, visibleReply]);
   const index = members.findIndex(m => m[0] === block.role);
   const stepCount = block.steps.filter(m => m.kind !== "narration").length;
+  const stamp=block.reply?.created_at || block.date;
+  const tasks=[...new Set(block.steps.flatMap(m=>m.task_id ? [m.task_id] : []))];
   return <article className={"agent-turn" + (fresh ? " turn-enter" : "")} data-author={block.role} data-run={block.run} aria-label={block.role + " 的回复"}>
     <header className="agent-identity"><Avatar index={Math.max(index, 0)} />
       <span>{block.role}</span>{index >= 0 && <small>{members[index][1]}</small>}
+      {stamp && <time dateTime={stamp}>{new Date(stamp).toLocaleTimeString(undefined,{hour:"numeric",minute:"2-digit",hourCycle:"h23"})}</time>}
     </header>
     <div className="agent-body" ref={body}>
       {block.steps.length > 0 && <div className="workflow">
@@ -162,17 +178,19 @@ function AgentTurn({ block, sources, historyEnd, fresh }: { block: AgentBlock; s
           <div className="fold-clip"><div className="agent-working"><i aria-hidden="true"/>{block.actions.length
             ? "正在执行 · " + block.actions.join("、") : block.role + " 正在思考"}</div></div>
         </div>}
+      {tasks.map(id=><button key={id} className="task-entry" onClick={()=>openTask(id)}><ListChecks size={14}/>任务 #{id}<span>查看任务卡</span></button>)}
       {block.reply && visibleReply === replyId && <Suspense fallback={typesetting}>
         <div className={"agent-result" + (block.reply.id > historyEnd ? " answer-enter" : "")} aria-label="最终答复">
           <div className="answer-content"><Markdown text={block.reply.text} sources={sources}/></div>
         </div>
+        <CopyReply text={block.reply.text}/>
       </Suspense>}
       {block.error && <p className="agent-failure">{block.error.text}</p>}
     </div>
   </article>;
 }
 
-export function ChatTimeline({messages, execution}: {messages: Message[]; execution: Execution}) {
+export function ChatTimeline({messages, execution,openTask}: {messages: Message[]; execution: Execution;openTask:(id:number)=>void}) {
   // 初次快照或重新打开对话时直接展示历史；只有这次打开后收到的消息才播放入场。
   const [historyEnd] = useState(() => messages.at(-1)?.id ?? 0);
   const [initialRun] = useState(execution.active?.id);
@@ -189,9 +207,9 @@ export function ChatTimeline({messages, execution}: {messages: Message[]; execut
     const showDate = row.date && (!index || date.toDateString() !== new Date(rows[index-1].date).toDateString());
     return <Fragment key={row.key}>
       {showDate && <time className="day" dateTime={row.date}>{date.toLocaleDateString("zh-CN", {month:"long", day:"numeric"})}</time>}
-      {row.type === "agent" ? <AgentTurn block={row} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
+      {row.type === "agent" ? <AgentTurn block={row} openTask={openTask} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
         fresh={row.firstId === undefined ? row.run !== initialRun : row.firstId > historyEnd}/> : row.type === "user" ?
-        <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><p className="bubble" title={date.toLocaleString("zh-CN")}>{row.message.text}</p></article>
+        <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><p className="bubble" title={date.toLocaleString("zh-CN")}><MentionText text={row.message.text} /></p></article>
         : <p className="system-notice">{row.message.text}</p>}
     </Fragment>;
   })}</>;

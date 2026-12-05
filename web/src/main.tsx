@@ -1,10 +1,13 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type FormEvent,
+  type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, hydrateRoot } from "react-dom/client";
 import {
   ArrowLeft,
@@ -18,6 +21,7 @@ import {
   CircleCheck,
   CodeXml,
   Copy,
+  CornerDownLeft,
   Ellipsis,
   ExternalLink,
   Eye,
@@ -48,6 +52,7 @@ import {
   Overview,
 } from "./WorkspaceViews";
 import { ChatTimeline } from "./ChatTimeline";
+import { TaskCard, taskStatus } from "./TaskCard";
 import { useSharedProject } from "./useSharedProject";
 import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
 import {
@@ -55,6 +60,8 @@ import {
   Dialog,
   IconButton,
   Mark,
+  MentionText,
+  type DraftComposition,
   members,
   readPreference,
   writePreference,
@@ -80,6 +87,42 @@ const views = [
   { id: "assets", name: "素材", icon: FolderOpen },
 ] as const;
 
+function ViewToolbar({ view, pick, children }: {
+  view: View; pick: (view: View) => void; children: ReactNode;
+}) {
+  const group = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = group.current!;
+    const active = node.querySelector<HTMLButtonElement>('.tool[aria-pressed="true"]')!;
+    function measure() {
+      if (!active.offsetWidth) return;
+      node.style.setProperty("--tab-left", active.offsetLeft + "px");
+      node.style.setProperty("--tab-width", active.offsetWidth + "px");
+      node.dataset.measured = "true";
+    }
+    measure();
+    // 工作区宽度也可能被拖动分栏、打开侧栏或手机切屏改变。
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    for (const tab of node.querySelectorAll(".tool")) observer.observe(tab);
+    return () => observer.disconnect();
+  }, [view]);
+  return <div ref={group} className="tool-group" role="toolbar" aria-label="工作区工具">
+    <i className="tool-highlight" aria-hidden="true" />
+    {views.map(({ id, name, icon: Icon }) => (
+      <button key={id} className={"tool " + (view === id ? "active" : "")}
+        aria-pressed={view === id} aria-label={name} title={name} onClick={() => pick(id)}>
+        <Icon size={15} />{view === id && <span>{name}</span>}
+      </button>
+    ))}
+    {children}
+  </div>;
+}
+
+function mentionAtCaret(text: string, caret: number) {
+  return /(?<![A-Za-z0-9_@])@([A-Za-z]*)$/.exec(text.slice(0, caret));
+}
+
 export function Workbench() {
   const project = useSharedProject();
   const [view, setView] = useState<View>("preview");
@@ -98,6 +141,8 @@ export function Workbench() {
   const [reload, setReload] = useState(0);
   const [task, setTask] = useState(true);
   const [tasksOpen, setTasksOpen] = useState(false);
+  const [selectedTask, setSelectedTask] = useState<number | null>(null);
+  const tasks = project.execution.tasks || [];
   const [team, setTeam] = useState(true);
   const [theme, setTheme] = useState<"dark" | "light">(
     readPreference("theme") === "light" ? "light" : "dark",
@@ -108,11 +153,39 @@ export function Workbench() {
   const [drag, setDrag] = useState(false);
   const [copyHint, setCopyHint] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  const mirror = useRef<HTMLDivElement>(null);
+  const [memberQuery, setMemberQuery] = useState("");
+  const [memberOption, setMemberOption] = useState(0);
+  const [composition, setComposition] = useState<DraftComposition | null>(null);
+  const matchingMembers = members.filter(([name]) => name.toLowerCase().startsWith(memberQuery));
   const feed = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
+
+  function syncMentionScroll() {
+    if (input.current && mirror.current)
+      mirror.current.style.transform = `translateY(${-input.current.scrollTop}px)`;
+  }
+  useLayoutEffect(() => {
+    // 粘贴多行或接管首屏草稿时，浏览器可能先滚动输入框，再渲染标签层。
+    syncMentionScroll();
+  }, [project.draft, home, history, chat, mobileWork]);
+  useLayoutEffect(() => {
+    if (!input.current || !mirror.current) return;
+    // 分栏或字体变化引起换行时，使用输入框的实际滚动位置重排底色。
+    const observer = new ResizeObserver(syncMentionScroll);
+    observer.observe(input.current);
+    observer.observe(mirror.current);
+    return () => observer.disconnect();
+  }, [home, history, chat]);
+
+  useEffect(() => {
+    if (popup === "mentions") {
+      form.current?.querySelector('[role="option"][aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    }
+  }, [popup, memberOption]);
 
   useEffect(() => {
     function resizeViewport() {
@@ -157,7 +230,7 @@ export function Workbench() {
     observer.observe(list);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [project.historyReady, home, chat]);
+  }, [project.historyReady, home, chat, history]);
   function pick(next: View) {
     if (next === "preview") setPreviewOpened(true);
     setView(next);
@@ -185,15 +258,35 @@ export function Workbench() {
     setPopup(null);
   }
   function mention(name: string) {
-    project.setDraft(
-      project.draft.replace(/@[a-zA-Z]*$/, "").replace(/\s+$/, "") +
-        (project.draft && !/^@[a-zA-Z]*$/.test(project.draft) ? " " : "") +
-        "@" +
-        name +
-        " ",
-    );
-    setPopup(null);
-    input.current?.focus();
+    const editor = input.current;
+    if (!editor) return;
+    const { value, selectionStart, selectionEnd } = editor;
+    const match = mentionAtCaret(value, selectionStart);
+    const before = value.slice(0, match?.index ?? selectionStart);
+    let after = value.slice(selectionEnd);
+    // 光标在一个已有名字中间时，换人应覆盖完整名字，保留后面的正文。
+    if (match && selectionStart === selectionEnd) {
+      const suffix = after.match(/^[A-Za-z]+/)?.[0] ?? "";
+      if (members.some(([member]) => member.toLowerCase() === (match[1] + suffix).toLowerCase()))
+        after = after.slice(suffix.length);
+    }
+    const gap = /[A-Za-z0-9_@]$/.test(before) ? " " : "";
+    const inserted = gap + "@" + name + (/^\s/.test(after) ? "" : " ");
+    const next = before + inserted + after;
+    if (next.length > editor.maxLength) return;
+    flushSync(() => { project.setDraft(next); setPopup(null); });
+    editor.focus();
+    const caret = before.length + inserted.length + (/^[ \t]/.test(after) ? 1 : 0);
+    editor.setSelectionRange(caret, caret);
+  }
+  function filterMentions(editor: HTMLTextAreaElement) {
+    const match = mentionAtCaret(editor.value, editor.selectionStart);
+    const query = match?.[1].toLowerCase();
+    if (query !== undefined && members.some(([name]) => name.toLowerCase().startsWith(query))) {
+      setMemberQuery(query);
+      setMemberOption(0);
+      setPopup("mentions");
+    } else if (popup === "mentions") setPopup(null);
   }
   function openHistory() {
     setHistory(true);
@@ -250,35 +343,81 @@ export function Workbench() {
             {project.error}
           </div>
         )}
-        <textarea
-          ref={input}
-          aria-label="共享留言"
-          rows={2}
-          maxLength={2000}
-          value={project.draft}
-          disabled={project.busy}
-          placeholder={
-            project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
-          }
-          onChange={(e) => {
-            project.setDraft(e.target.value);
-            if (/(?:^|\s)@[a-zA-Z]*$/.test(e.target.value))
-              setPopup("mentions");
-            else if (popup === "mentions") setPopup(null);
-          }}
-          onKeyDown={(e) => {
-            if (
-              e.key === "Enter" &&
-              !e.shiftKey &&
-              !e.nativeEvent.isComposing &&
-              e.nativeEvent.keyCode !== 229
-            ) {
-              e.preventDefault();
-              if (project.draft.trim() && project.historyReady)
-                form.current?.requestSubmit();
+        <div className="mention-editor" data-composing={composition !== null}>
+          <div className="mention-backdrop" aria-hidden="true">
+            <div className="mention-mirror" ref={mirror}><MentionText text={project.draft} editing composition={composition} />{"\u200b"}</div>
+          </div>
+          <textarea
+            ref={input}
+            aria-label="共享留言"
+            aria-autocomplete="list"
+            aria-controls={popup === "mentions" ? "mention-members" : undefined}
+            aria-activedescendant={popup === "mentions" ? "mention-" + matchingMembers[memberOption]?.[0] : undefined}
+            rows={2}
+            maxLength={2000}
+            value={project.draft}
+            disabled={project.busy}
+            placeholder={
+              project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
             }
-          }}
-        />
+            onChange={(e) => {
+              project.setDraft(e.target.value);
+              if (!(e.nativeEvent as InputEvent).isComposing) filterMentions(e.currentTarget);
+            }}
+            onScroll={syncMentionScroll}
+            onCompositionStart={(e) => {
+              const { value, selectionStart, selectionEnd } = e.currentTarget;
+              setComposition({ value, start: selectionStart, end: selectionEnd });
+              if (popup === "mentions") setPopup(null);
+            }}
+            onCompositionEnd={() => setComposition(null)}
+            onKeyUp={(e) => {
+              if (popup === "mentions" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key))
+                filterMentions(e.currentTarget);
+            }}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (popup === "mentions" && matchingMembers.length && !e.shiftKey) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const count = matchingMembers.length;
+                  setMemberOption((i) => (i + (e.key === "ArrowDown" ? 1 : count - 1)) % count);
+                  return;
+                }
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  mention(matchingMembers[memberOption][0]);
+                  return;
+                }
+              }
+              if (
+                e.key === "Enter" &&
+                !e.shiftKey
+              ) {
+                e.preventDefault();
+                if (project.draft.trim() && project.historyReady)
+                  form.current?.requestSubmit();
+              }
+            }}
+          />
+          {popup === "mentions" && (
+            <div className="popover above mention-list" data-popup>
+              <strong className="mention-heading">组成员</strong>
+              <div className="mention-options" id="mention-members" role="listbox" aria-label="提及成员">
+                {matchingMembers.map(([name, role], i) => (
+                  <button key={name} type="button" role="option" id={"mention-" + name} aria-selected={i === memberOption}
+                    onPointerMove={e => { if (e.pointerType === "mouse") setMemberOption(i); }}
+                    onMouseDown={e => e.preventDefault()} onClick={() => mention(name)}>
+                    <Avatar index={members.findIndex((m) => m[0] === name)} />
+                    <b>{name}</b>
+                    <small>{role}</small>
+                    {i === memberOption && <CornerDownLeft aria-hidden="true" />}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
         <div className="compose-actions">
           <div className="anchor" data-popup>
             <IconButton
@@ -290,7 +429,7 @@ export function Workbench() {
             />
             {popup === "compose" && (
               <div className="popover above">
-                <button
+                <button type="button"
                   aria-pressed={team}
                   onClick={() => {
                     setTeam(!team);
@@ -301,31 +440,12 @@ export function Workbench() {
                   团队模式
                   <span className={"switch " + (team ? "enabled" : "")} />
                 </button>
-                <button onClick={() => setPopup("mentions")}>
+                <button type="button" onClick={() => {
+                  setMemberQuery(""); setMemberOption(0); setPopup("mentions"); input.current?.focus();
+                }}>
                   <AtSign />
                   提及成员
                 </button>
-              </div>
-            )}
-            {popup === "mentions" && (
-              <div className="popover above mention-list">
-                {members
-                  .filter(([name]) =>
-                    name
-                      .toLowerCase()
-                      .startsWith(
-                        project.draft
-                          .match(/@([a-zA-Z]*)$/)?.[1]
-                          ?.toLowerCase() || "",
-                      ),
-                  )
-                  .map(([name, role]) => (
-                    <button key={name} onClick={() => mention(name)}>
-                      <Avatar index={members.findIndex((m) => m[0] === name)} />
-                      <b>{name}</b>
-                      <small>{role}</small>
-                    </button>
-                  ))}
               </div>
             )}
           </div>
@@ -483,7 +603,7 @@ export function Workbench() {
               {projectMenu()}
               <IconButton
                 icon={ListChecks}
-                className="task-toggle desktop-only"
+                className="task-toggle"
                 label={task ? "隐藏任务" : "显示任务"}
                 onClick={() => {
                   setTask(!task);
@@ -515,6 +635,7 @@ export function Workbench() {
               <HistoryPanel version={project.execution.version} close={() => setHistory(false)} />
             ) : (
               <>
+                <div className="chat-scroll-area">
                 {task && (
                   <div className="task-wrap">
                     <div className="task-banner">
@@ -522,7 +643,7 @@ export function Workbench() {
                         aria-expanded={tasksOpen}
                         onClick={() => setTasksOpen(!tasksOpen)}
                       >
-                        优化你的网站<span>下一步</span>
+                        {tasks.length ? "项目任务" : "优化你的网站"}<span>{tasks.length ? tasks.length+" 项" : "下一步"}</span>
                       </button>
                       <IconButton
                         icon={X}
@@ -532,6 +653,10 @@ export function Workbench() {
                     </div>
                     {tasksOpen && (
                       <div className="task-list">
+                        {tasks.map(t=><button key={t.id} onClick={()=>{setSelectedTask(t.id);setTasksOpen(false);}}>
+                          <span>#{t.id} · {t.recipient}<small>{t.goal.split("\n")[0]}</small></span><em>{taskStatus[t.status] || t.status}</em>
+                        </button>)}
+                        {!tasks.length && <>
                         <button
                           onClick={() => {
                             pick("overview");
@@ -552,6 +677,7 @@ export function Workbench() {
                           检查预览
                           <ChevronRight />
                         </button>
+                        </>}
                       </div>
                     )}
                   </div>
@@ -575,13 +701,14 @@ export function Workbench() {
                     )
                   ) : (<>
                     <div className="timeline-content" ref={timeline}>
-                      <ChatTimeline messages={project.items} execution={project.execution} />
+                      <ChatTimeline messages={project.items} execution={project.execution} openTask={setSelectedTask} />
                     </div>
                     {!project.items.length && !project.execution.active && <div className="chat-empty">
                       <Mark />
                       <h1>你想构建什么？</h1>
                     </div>}
                   </>)}
+                </div>
                 </div>
                 <div className="compose-dock">
                   {project.execution.active && <div className="run-strip">
@@ -593,7 +720,7 @@ export function Workbench() {
                   </div>}
                   {project.execution.queue.length > 0 && <details className="run-queue" open>
                     <summary>待发送队列（{project.execution.queue.length}）</summary>
-                    <ol>{project.execution.queue.map(q=><li key={q.id}>{q.text}</li>)}</ol>
+                    <ol>{project.execution.queue.map(q=><li key={q.id}><MentionText text={q.text} /></li>)}</ol>
                   </details>}
                   <div className="connection-strip">
                     {connection()}
@@ -667,24 +794,7 @@ export function Workbench() {
                   setChat(true);
                 }}
               />
-              <div
-                className="tool-group"
-                role="toolbar"
-                aria-label="工作区工具"
-              >
-                {views.map(({ id, name, icon: Icon }) => (
-                  <button
-                    key={id}
-                    className={"tool " + (view === id ? "active" : "")}
-                    aria-pressed={view === id}
-                    aria-label={name}
-                    title={name}
-                    onClick={() => pick(id)}
-                  >
-                    <Icon size={15} />
-                    {view === id && <span>{name}</span>}
-                  </button>
-                ))}
+              <ViewToolbar view={view} pick={pick}>
                 <div className="anchor" data-popup>
                   <IconButton
                     icon={Ellipsis}
@@ -727,7 +837,7 @@ export function Workbench() {
                     </div>
                   )}
                 </div>
-              </div>
+              </ViewToolbar>
               {view === "preview" && (
                 <div className="viewer-tools">
                   <IconButton
@@ -785,6 +895,7 @@ export function Workbench() {
                   <button
                     className="member-stack"
                     aria-label="团队成员"
+                    aria-expanded={popup === "members"}
                     onClick={() => toggle("members")}
                   >
                     {[0, 1, 2, 3].map((i) => (
@@ -846,6 +957,8 @@ export function Workbench() {
           </section>
         </div>
       )}
+      {selectedTask !== null && <TaskCard key={selectedTask} id={selectedTask} revision={tasks.find(t=>t.id===selectedTask)?.revision}
+        preview={project.preview} select={setSelectedTask} close={()=>setSelectedTask(null)}/>}
       {modal && (
         <Dialog
           title={modal === "share" ? "分享工作台" : "发布作品"}

@@ -4,12 +4,13 @@ import json
 import re
 import secrets
 import time
+import task_cards as cards
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 ROLES = ("Mike", "Emma", "Bob", "Alex", "David", "Iris", "Sarah", "Adrian")
-PUBLIC = "id,text,created_at,author,kind,run_id,version,sources"
+PUBLIC = "id,text,created_at,author,kind,run_id,version,sources,task_id"
 PAGE = (
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -27,6 +28,7 @@ def initialize(db):
         "run_id": "INTEGER",
         "version": "INTEGER",
         "sources": "TEXT",
+        "task_id": "INTEGER",
     }.items():
         if name not in columns:
             db.execute(f"ALTER TABLE messages ADD COLUMN {name} {spec}")
@@ -53,6 +55,8 @@ def initialize(db):
           run_id INTEGER NOT NULL, role TEXT NOT NULL, call_id TEXT NOT NULL, label TEXT NOT NULL,
           PRIMARY KEY(run_id,role,call_id));
     """)
+    with db:
+        cards.initialize(db)
 
 
 def public_message(row):
@@ -63,12 +67,12 @@ def public_message(row):
     return message
 
 
-def log(db, run, author, kind, text, version=None, operation=None, sources=None):
+def log(db, run, author, kind, text, version=None, operation=None, sources=None, task=None):
     cur = db.execute(
-        """INSERT INTO messages(operation_id,text,author,kind,run_id,version,sources)
-                        VALUES(?,?,?,?,?,?,?)""",
+        """INSERT INTO messages(operation_id,text,author,kind,run_id,version,sources,task_id)
+                        VALUES(?,?,?,?,?,?,?,?)""",
         (operation or str(uuid4()), text, author, kind, run, version,
-         json.dumps(sources, ensure_ascii=False) if sources is not None else None),
+         json.dumps(sources, ensure_ascii=False) if sources is not None else None, task),
     )
     return cur.lastrowid
 
@@ -151,6 +155,7 @@ def state(db):
         "active": dict(run) if run else None,
         "queue": [dict(r) for r in queue],
         "activeTools": [dict(r) for r in active_tools],
+        "tasks": cards.summaries(db),
         "version": versions[0],
         "previewVersion": versions[1],
     }
@@ -174,7 +179,7 @@ def claim(db):
         (token, time.time(), row["id"]),
     )
     pending = db.execute(
-        "SELECT id,sender,recipient,goal FROM agent_tasks WHERE run_id=? AND status='assigned' ORDER BY id",
+        "SELECT id,sender,recipient,goal FROM agent_tasks WHERE run_id=? AND status IN ('assigned','working','blocked','pending') ORDER BY id",
         (row["id"],),
     ).fetchall()
     saved = db.execute(
@@ -203,6 +208,7 @@ def claim(db):
 def interrupt(db, run):
     db.execute("DELETE FROM active_tools WHERE run_id=?", (run,))
     db.execute("UPDATE runs SET status='interrupted',lease=NULL WHERE id=?", (run,))
+    cards.pause_working(db, run, "执行中断，等待继续这轮")
     log(db, run, "system", "status", "执行已中断，可继续这轮。")
 
 
@@ -246,7 +252,7 @@ def action(db, run, lease, op, data):
         ).fetchall()
         return [public_message(r) for r in reversed(rows)]
     if op == "say":
-        return log(db, run, role, data["kind"], data["text"], data.get("version"), sources=data.get("sources"))
+        return log(db, run, role, data["kind"], data["text"], data.get("version"), sources=data.get("sources"), task=data.get("task"))
     if op == "activity_start":
         db.execute("INSERT OR REPLACE INTO active_tools VALUES(?,?,?,?)",
                    (run, role, data["call_id"], data["label"]))
@@ -261,21 +267,88 @@ def action(db, run, lease, op, data):
             log(db, run, role, "tool_error", data.get("detail") or data["label"] + "未完成")
         return {}
     if op == "delegate":
+        if data["to"] not in ROLES or data["to"] == role:
+            raise HTTPException(422, "接收角色无效")
         task = db.execute(
             "INSERT INTO agent_tasks(run_id,sender,recipient,goal,status) VALUES(?,?,?,?,'assigned')",
             (run, role, data["to"], data["goal"]),
         ).lastrowid
-        log(db, run, role, "handoff", f"已派给 {data['to']} · {data['goal']}")
+        cards.link_sources(db, task, data.get("upstream", []), role)
+        cards.record(db, task, "assigned", role, data["goal"])
+        log(db, run, role, "handoff", f"已派给 {data['to']} · {data['goal']}", task=task)
         return task
+    if op == "task_inbox":
+        return [dict(e) for e in db.execute("""SELECT e.id,e.task,e.kind,e.actor,e.body FROM task_inbox n
+                JOIN task_events e ON e.id=n.event WHERE n.role=? AND n.seen=0 ORDER BY e.id""", (role,))]
+    if op == "task_seen":
+        db.executemany("UPDATE task_inbox SET seen=1 WHERE role=? AND event=?", [(role, i) for i in data["events"]])
+        return {}
+    if op == "task_detail":
+        return cards.detail(db, data["task"])
+    if op in ("task_start", "blocked", "pending", "correction", "rework", "notification"):
+        task = cards.get(db, data["task"])
+        tid = task["id"]
+        body = data.get("text", "")
+        targets = []
+        if op == "notification":
+            if role not in (task["sender"],task["recipient"]) or data["to"] not in ROLES or not body.strip():
+                raise HTTPException(409, "任务参与者才能发出任务通知")
+            targets = [data["to"]]
+        elif op == "correction":
+            if task["recipient"] != role or not task["result"] or not body.strip():
+                raise HTTPException(409, "只能更正本人已交付的任务，并说明依据")
+            downstream = db.execute("""SELECT t.id,t.recipient FROM task_links l JOIN agent_tasks t
+                                       ON t.id=l.task WHERE l.upstream=?""", (tid,)).fetchall()
+            targets = {t["recipient"] for t in downstream} | {task["sender"], "Mike"}
+            targets.discard(role)
+            for t in downstream:
+                cards.record(db, t["id"], "upstream_correction", role, f"上游任务 #{tid} · {body}", targets=[t["recipient"]])
+        elif op == "rework":
+            review = db.execute("SELECT * FROM reviews WHERE id=? AND run_id=? AND approved=0", (data["review"], run)).fetchone()
+            if (not review or review["role"] != role or tid not in cards.for_version(db, review["version"], run)
+                    or task["status"] not in ("returned", "delivered")):
+                raise HTTPException(409, "返工需要关联本任务被退回的验收")
+            count = db.execute("SELECT count(*) FROM task_events WHERE task=? AND kind='rework'", (tid,)).fetchone()[0]
+            if count >= 2:
+                raise HTTPException(409, "本任务已达到两次自动返工上限")
+            body = review["reason"]
+            db.execute("UPDATE agent_tasks SET status='assigned' WHERE id=?", (tid,))
+        else:
+            if (task["run_id"] != run or task["recipient"] != role
+                    or task["status"] not in ("assigned", "working", "pending", "blocked")):
+                raise HTTPException(409, "当前成员无法处理此任务")
+            if op != "task_start" and not body.strip():
+                raise HTTPException(422, "需要说明待处理事项")
+            db.execute("UPDATE agent_tasks SET status=? WHERE id=?", ("working" if op == "task_start" else op, tid))
+            if op == "blocked":
+                targets = [data.get("waiting_for") or task["sender"]]
+                if targets[0] not in (*ROLES, "用户"):
+                    raise HTTPException(422, "等待对象无效")
+        event = cards.record(db, tid, op, role, body, review["version"] if op == "rework" else None,
+                             review["id"] if op == "rework" else None, targets)
+        if op in ("correction", "notification"):
+            db.executemany("INSERT INTO task_inbox(event,role) VALUES(?,?)", [(event,t) for t in targets if t in ROLES])
+        if op != "task_start":
+            log(db, run, role, op, body, task=tid)
+        return {"task": tid, "event": event, "recipient": task["recipient"], "targets": sorted(targets)}
     if op == "delivery":
+        cards.link_sources(db, data["task"], data.get("upstream", []), role)
+        version = data.get("version")
+        if version and not db.execute("SELECT 1 FROM versions WHERE id=? AND run_id=?", (version, run)).fetchone():
+            raise HTTPException(409, "交付版本不属于本轮任务")
         found = db.execute(
             """UPDATE agent_tasks SET status='delivered',result=?
-                              WHERE id=? AND run_id=? AND recipient=? AND status='assigned'""",
+                              WHERE id=? AND run_id=? AND recipient=? AND status IN ('assigned','working','blocked','pending')""",
             (data["text"], data["task"], run, role),
         )
         if not found.rowcount:
             raise HTTPException(409, "交付与当前任务不匹配")
-        log(db, run, role, "delivery", data["text"], data.get("version"))
+        cards.record(db, data["task"], "delivery", role, data["text"], version)
+        if version:
+            last = db.execute("SELECT approved FROM reviews WHERE version=? AND run_id=? ORDER BY id DESC LIMIT 1", (version,run)).fetchone()
+            if last:
+                db.execute("UPDATE agent_tasks SET status=? WHERE id=?", ("accepted" if last[0] else "returned",data["task"]))
+        log(db, run, role, "delivery", data["text"], version, task=data["task"])
         return {"delivered": True}
     if op == "source":
         latest = db.execute(
@@ -314,10 +387,10 @@ def action(db, run, lease, op, data):
         if not item:
             raise HTTPException(404, "版本不存在")
         checks = db.execute(
-            """SELECT c.viewport,c.ok FROM checks c WHERE version=? AND id IN
+            """SELECT c.id,c.viewport,c.ok FROM checks c WHERE version=? AND id IN
                             (SELECT max(id) FROM checks WHERE version=? GROUP BY viewport)""",
             (version, version),
-        )
+        ).fetchall()
         by_view = {c["viewport"]: c["ok"] for c in checks}
         approved = data["approved"]
         if approved and (
@@ -330,10 +403,16 @@ def action(db, run, lease, op, data):
             raise HTTPException(
                 409, "本版缺少通过的浏览器检查，首版需要桌面和手机两种视口"
             )
-        db.execute(
+        review = db.execute(
             "INSERT INTO reviews(run_id,version,role,approved,reason) VALUES(?,?,?,?,?)",
             (run, version, role, approved, data["reason"]),
-        )
+        ).lastrowid
+        db.executemany("INSERT INTO review_checks VALUES(?,?)", [(review,c["id"]) for c in checks])
+        tasks = cards.for_version(db, version, run)
+        for tid in tasks:
+            cards.record(db, tid, "accepted" if approved else "returned", role, data["reason"], version, review)
+            db.execute("""UPDATE agent_tasks SET status=? WHERE id=? AND status IN ('delivered','returned','accepted')""",
+                       ("accepted" if approved else "returned", tid))
         log(
             db,
             run,
@@ -344,8 +423,9 @@ def action(db, run, lease, op, data):
             + " · "
             + data["reason"],
             version,
+            task=tasks[0] if tasks else None,
         )
-        return {"approved": approved}
+        return {"approved": approved, "review": review, "tasks": tasks}
     if op == "check":
         import base64
 
@@ -363,6 +443,9 @@ def action(db, run, lease, op, data):
             ),
         ).lastrowid
         status = "通过" if details["ok"] else "未通过"
+        tasks = cards.for_version(db, data["version"], run)
+        for tid in tasks:
+            cards.record(db, tid, "check", role, f"{data['viewport']} · {status}", data["version"])
         log(
             db,
             run,
@@ -370,9 +453,15 @@ def action(db, run, lease, op, data):
             "check",
             f"V{data['version']} · {data['viewport']} 浏览器检查{status} · 证据 #{evidence}",
             data["version"],
+            task=tasks[0] if tasks else None,
         )
         return evidence
     if op == "save" and role == "Alex":
+        tid = data.get("task")
+        if tid:
+            owner = cards.get(db, tid)
+            if owner["run_id"] != run or owner["recipient"] != role or owner["status"] not in ("working","assigned"):
+                raise HTTPException(409, "源码写入与当前任务不匹配")
         latest = db.execute(
             "SELECT id,files,status FROM versions ORDER BY id DESC LIMIT 1"
         ).fetchone()
@@ -386,8 +475,14 @@ def action(db, run, lease, op, data):
             "INSERT INTO versions(parent,run_id,files,status) VALUES(?,?,?,'saved')",
             (base, run, files),
         ).lastrowid
-        log(db, run, role, "version", f"已保存源码 V{version}", version)
-        return {"id": version, "status": "saved"}
+        if not tid:
+            # 直接点名工程师时只在实际产生修改后登记任务，普通咨询不会生成空卡。
+            existing = db.execute("SELECT id FROM agent_tasks WHERE run_id=? AND sender='用户' AND recipient=?", (run,role)).fetchone()
+            tid = existing[0] if existing else db.execute("""INSERT INTO agent_tasks(run_id,sender,recipient,goal,status)
+                    VALUES(?,'用户',?,?,'working')""", (run,role,row["text"])).lastrowid
+        cards.record(db, tid, "version", role, "已保存源码", version)
+        log(db, run, role, "version", f"已保存源码 V{version}", version, task=tid)
+        return {"id": version, "status": "saved", "task": tid}
     if op == "build" and role == "Alex":
         version = data["version"]
         error = data.get("error")
@@ -428,16 +523,21 @@ def action(db, run, lease, op, data):
                 ).fetchone()
                 if not decision or not decision[0]:
                     error = "当前源码尚未通过本轮验收，可继续这轮。"
-            if db.execute(
-                "SELECT 1 FROM agent_tasks WHERE run_id=? AND status='assigned'", (run,)
-            ).fetchone():
-                error = "本轮仍有派工缺少正式交付，可继续这轮。"
+            unfinished = db.execute("""SELECT t.id,t.recipient,t.status,
+                          (SELECT e.body FROM task_events e WHERE e.task=t.id ORDER BY e.id DESC LIMIT 1) AS detail
+                          FROM agent_tasks t WHERE t.run_id=? AND t.status IN ('assigned','working','blocked','pending')
+                          ORDER BY t.id""", (run,)).fetchall()
+            if unfinished:
+                error = "本轮仍有派工待处理：" + "；".join(
+                    f"任务 #{t['id']} {t['recipient']} · " + (t['detail'] or "尚未正式交付")
+                    for t in unfinished)
         db.execute("DELETE FROM active_tools WHERE run_id=?", (run,))
         db.execute(
             "UPDATE runs SET status=?,lease=NULL WHERE id=?",
             ("failed" if error else "done", run),
         )
         if error:
+            cards.pause_working(db, run, error)
             log(db, run, role, "error", error)
         else:
             # 验收、交付及最终答复在同一事务内确认，出队后才会出现下一条用户消息。

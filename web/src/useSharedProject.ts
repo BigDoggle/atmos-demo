@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
 
 export type WebSource = { title: string; url: string };
-export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; run_id?: number | null; version?: number | null; sources?: WebSource[] };
+export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; run_id?: number | null; version?: number | null; sources?: WebSource[]; task_id?: number | null };
+export type TaskSummary = {id:number; run_id:number; sender:string; recipient:string; goal:string; status:string; revision:number};
 export type Execution = {
   active: {id: number; recipient: string; status: string} | null;
   queue: {id:number; text:string; recipient:string}[];
   activeTools?: {role:string; call_id:string; label:string}[];
+  tasks?: TaskSummary[];
   version:number; previewVersion:number;
 };
 const idle: Execution = {active:null, queue:[], version:0, previewVersion:0};
