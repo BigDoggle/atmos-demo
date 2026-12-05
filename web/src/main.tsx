@@ -111,7 +111,6 @@ export function Workbench() {
   const feed = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const keepBottom = useRef(true);
   const form = useRef<HTMLFormElement>(null);
   const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
 
@@ -143,18 +142,20 @@ export function Workbench() {
     };
   }, []);
   useEffect(() => {
-    if (feed.current && keepBottom.current)
-      feed.current.scrollTop = feed.current.scrollHeight;
-  }, [project.items, project.execution, home, mobileWork, chat]);
-  useEffect(() => {
     const list = timeline.current;
     const container = feed.current;
     if (!list || !container) return;
-    // Markdown 排版和折叠会在消息到达后继续改变高度。只为本来就在底部的读者跟随。
+    let previousBottom = 0;
+    // 读取实际位置，避免新消息先于 scroll 事件到达时抢走读者的位置。
     const observer = new ResizeObserver(() => {
-      if (keepBottom.current) container.scrollTop = container.scrollHeight;
+      if (!container.clientHeight) return;
+      const bottom = Math.max(0, container.scrollHeight - container.clientHeight);
+      if (container.scrollTop >= Math.min(previousBottom, bottom) - 56)
+        container.scrollTop = bottom;
+      previousBottom = bottom;
     });
     observer.observe(list);
+    observer.observe(container);
     return () => observer.disconnect();
   }, [project.historyReady, home, chat]);
   function pick(next: View) {
@@ -213,7 +214,7 @@ export function Workbench() {
   }
   async function send(e: FormEvent) {
     if (home && project.draft.trim()) enterProject();
-    keepBottom.current = true;
+    if (feed.current && project.draft.trim()) feed.current.scrollTop = feed.current.scrollHeight;
     setPopup(null);
     await project.submit(e, team);
   }
@@ -560,11 +561,6 @@ export function Workbench() {
                   ref={feed}
                   aria-live="polite"
                   aria-busy={!project.historyReady && project.sync !== "连接失败"}
-                  onScroll={(e) => {
-                    const n = e.currentTarget;
-                    keepBottom.current =
-                      n.scrollHeight - n.scrollTop - n.clientHeight < 56;
-                  }}
                 >
                   {!project.historyReady ? (
                     project.sync === "连接失败" ? (

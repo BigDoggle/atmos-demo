@@ -144,11 +144,21 @@ def check(browser, origin, width, reduced=False):
       const f = document.querySelector('.feed');
       return f.scrollTop > 100 && f.scrollHeight - f.clientHeight - f.scrollTop < 2;
     }""")
-    feed.evaluate("el => el.scrollTo(0, 0)")
-    page.wait_for_function("document.querySelector('.feed').scrollTop === 0")
-    push("message", message(81, "user", "message", "在另一台设备发送的新消息"))
+    # 同一帧上翻并收到新消息，故意不等待浏览器派发 scroll 事件。
+    feed.evaluate("""(el, message) => {
+        el.scrollTop = 0;
+        testStream.emit('message', message);
+    }""", message(81, "user", "message", "在另一台设备发送的新消息"))
     expect(page.locator(".bubble").last).to_have_text("在另一台设备发送的新消息")
+    feed.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     assert feed.evaluate("el => el.scrollTop") == 0
+    feed.evaluate("el => el.scrollTop = el.scrollHeight")
+    push("message", message(82, "user", "message", "回到底部后继续跟随\n" * 8))
+    expect(page.locator(".bubble").last).to_contain_text("回到底部后继续跟随")
+    page.wait_for_function("""() => {
+        const f = document.querySelector('.feed');
+        return f.scrollHeight - f.clientHeight - f.scrollTop < 2;
+    }""")
     # 上一版会在验收失败之前写入回复。加载老历史时也不能把它显示成最终交付。
     rows.append(message(8, "Alex", "error", "手机检查未通过"))
     state["active"] = dict(id=2, recipient="Alex", status="failed")
