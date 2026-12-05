@@ -9,7 +9,8 @@ from urllib.request import urlopen
 from uuid import UUID
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+import work
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -36,6 +37,10 @@ async def lifespan(_app: FastAPI):
             text TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         )""")
+        work.initialize(db)
+        for row in db.execute("SELECT id FROM runs WHERE status='running'").fetchall():
+            work.interrupt(db, row[0])
+        db.commit()
         db.commit()
     yield
 
@@ -46,6 +51,8 @@ app = FastAPI(title="Atmos Workbench", lifespan=lifespan, docs_url=None, redoc_u
 class NewMessage(BaseModel):
     operation_id: UUID
     text: str = Field(min_length=1, max_length=2000)
+    team: bool = True
+    anchor: int = Field(default=0, ge=0)
 
     @field_validator("text")
     @classmethod
@@ -74,9 +81,10 @@ def runtime():
 @app.get("/api/project")
 def project():
     with closing(connect()) as db:
-        rows = db.execute("SELECT id,text,created_at FROM messages ORDER BY id DESC LIMIT 100").fetchall()
-    return {"messages": [dict(row) for row in reversed(rows)], "cursor": rows[0]["id"] if rows else 0,
-            "preview": PREVIEW_ORIGIN}
+        db.execute("BEGIN")
+        rows = db.execute(f"SELECT {work.PUBLIC} FROM messages ORDER BY id DESC LIMIT 100").fetchall()
+        return {"messages": [work.public_message(row) for row in reversed(rows)], "cursor": rows[0]["id"] if rows else 0,
+                "preview": PREVIEW_ORIGIN, "execution": work.state(db)}
 
 
 @app.post("/api/messages")
@@ -86,19 +94,74 @@ def add_message(message: NewMessage, request: Request):
         raise HTTPException(403, "来源与工作台不匹配")
     # 同一次发送可在网络中断后重试，提交和事件共用同一条 SQLite 记录。
     with closing(connect()) as db, db:
-        operation = str(message.operation_id)
-        db.execute("INSERT INTO messages(operation_id,text) VALUES(?,?) ON CONFLICT(operation_id) DO NOTHING",
-                   (operation, message.text))
-        row = db.execute("SELECT id,text,created_at FROM messages WHERE operation_id=?", (operation,)).fetchone()
-        if row["text"] != message.text:
-            raise HTTPException(409, "操作标识已用于其他内容")
-        return dict(row)
+        return work.enqueue(db, str(message.operation_id), message.text, message.team, message.anchor)
+
+
+@app.post("/api/runs/{run}/{decision}")
+def recover(run: int, decision: str, request: Request):
+    if request.headers.get("origin") not in (None, APP_ORIGIN):
+        raise HTTPException(403, "来源与工作台不匹配")
+    with closing(connect()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if decision not in ("resume", "skip") or not db.execute(
+            "UPDATE runs SET status=? WHERE id=? AND status IN ('failed','interrupted')",
+            ("ready" if decision == "resume" else "stopped", run)).rowcount:
+            raise HTTPException(409, "任务状态已变化")
+        work.log(db, run, "system", "status", "继续这轮" if decision == "resume" else "已结束这轮")
+        work.promote(db)
+        return work.state(db)
+
+
+@app.get("/api/versions/{version}")
+def version_source(version: int):
+    with closing(connect()) as db:
+        row = db.execute("SELECT id,parent,status,files,error FROM versions WHERE id=?", (version,)).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return {**dict(row), "files": json.loads(row["files"])}
+
+
+# 内网工作进程使用单轮租约。公网代理只开放 /api 与预览的三种静态产物。
+@app.post("/internal/claim")
+def claim():
+    with closing(connect()) as db, db:
+        return work.claim(db)
+
+
+@app.post("/internal/runs/{run}/{op}")
+def act(run: int, op: str, data: dict):
+    with closing(connect()) as db, db:
+        return work.action(db, run, data.pop("lease", ""), op, data)
+
+
+@app.get("/v/{version}/{asset}")
+def artifact(version: int, asset: str):
+    if asset not in ("index.html", "app.js", "app.css"):
+        raise HTTPException(404)
+    field = {"index.html": "id", "app.js": "js", "app.css": "css"}[asset]
+    with closing(connect()) as db:
+        row = db.execute(f"SELECT {field} FROM versions WHERE id=? AND status='built'", (version,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    body = row[0] if asset != "index.html" else work.PAGE
+    return Response(body, media_type={"index.html":"text/html","app.js":"text/javascript","app.css":"text/css"}[asset],
+                    headers={"Cache-Control":"public, max-age=31536000, immutable"})
+
+
+@app.get("/api/checks/{check}/image")
+def check_image(check: int):
+    with closing(connect()) as db:
+        row = db.execute("SELECT image FROM checks WHERE id=?", (check,)).fetchone()
+    if not row:
+        raise HTTPException(404)
+    return Response(row[0], media_type="image/jpeg")
 
 
 def messages_since(cursor: int):
     with closing(connect()) as db:
-        rows = db.execute("SELECT id,text,created_at FROM messages WHERE id>? ORDER BY id LIMIT 100", (cursor,))
-        return [dict(row) for row in rows]
+        db.execute("BEGIN")
+        rows = db.execute(f"SELECT {work.PUBLIC} FROM messages WHERE id>? ORDER BY id LIMIT 100", (cursor,))
+        return [work.public_message(row) for row in rows], work.state(db)
 
 
 @app.get("/api/events")
@@ -111,12 +174,16 @@ async def events(request: Request, after: int = Query(default=0, ge=0)):
     async def stream():
         nonlocal cursor
         idle = 0
+        previous = None
         yield ": connected\n\n"
         while not await request.is_disconnected():
-            rows = await asyncio.to_thread(messages_since, cursor)
+            rows, execution = await asyncio.to_thread(messages_since, cursor)
             for row in rows:
                 cursor = row["id"]
                 yield f"id: {cursor}\nevent: message\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"
+            if execution != previous:
+                previous = execution
+                yield f"event: execution\ndata: {json.dumps(execution, ensure_ascii=False)}\n\n"
             if len(rows) == 100:
                 continue
             idle = 0 if rows else idle + 1

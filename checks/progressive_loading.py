@@ -9,7 +9,12 @@ from playwright.sync_api import expect, sync_playwright
 def check(args):
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.chrome)
+        # 两个首屏场景使用指定的历史快照。204 让 EventSource 结束，避免真实任务状态混入。
+        def end_events(route):
+            route.fulfill(status=204)
+
         desktop = browser.new_context(reduced_motion="reduce")
+        desktop.route("**/api/events?*", end_events)
         page = desktop.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -40,9 +45,12 @@ def check(args):
         assert len(history) == 1, "历史请求应复用 HTML 中提前发起的请求"
         history.pop().fulfill(status=503)
         expect(page.get_by_text("未能读取对话记录")).to_be_visible()
-        snapshot = desktop.request.get(args.workbench.rstrip("/") + "/api/project").json()
+        preview_origin = desktop.request.get(args.workbench.rstrip("/") + "/api/project").json()["preview"]
+        snapshot = {"preview": preview_origin, "cursor": 0, "messages": [], "execution": {
+            "active": None, "queue": [], "activeTools": [], "version": 0, "previewVersion": 0,
+        }}
         page.unroute("**/api/project")
-        page.route("**/api/project", lambda route: route.fulfill(json={**snapshot, "messages": []}))
+        page.route("**/api/project", lambda route: route.fulfill(json=snapshot))
         page.get_by_role("button", name="重新获取对话").click()
         expect(page.locator(".chat-empty")).to_be_visible()
         expect(draft).to_have_value("先写下的草稿")
@@ -50,10 +58,11 @@ def check(args):
         desktop.close()
 
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True)
+        mobile.route("**/api/events?*", end_events)
         page = mobile.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         messages = [{"id": 1, "text": "历史消息", "created_at": datetime.now(timezone.utc).isoformat()}]
-        page.route("**/api/project", lambda route: route.fulfill(json={**snapshot, "messages": messages}))
+        page.route("**/api/project", lambda route: route.fulfill(json={**snapshot, "cursor": 1, "messages": messages}))
         preview = []
         page.route("**/assets/preview-*.js", lambda route: preview.append(route))
         page.goto(args.workbench)

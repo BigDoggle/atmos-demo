@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { thinkingLevel } from "./capabilities.mjs";
 import {
   createAgentSession,
   ModelRuntime,
@@ -24,7 +25,7 @@ try {
     cwd: dir,
     tools: ["read"],
     sessionManager: SessionManager.inMemory(dir),
-    thinkingLevel: "off",
+    thinkingLevel,
   }));
   let usedRead = false;
   session.subscribe((event) => {
@@ -47,6 +48,10 @@ try {
   );
   if (!usedRead || !answer().includes(token))
     throw new Error("模型或 Pi 工具往返未通过");
+  const reasoned = session.state.messages.some(m => m.role === "assistant" &&
+    m.content.some(p => p.type === "thinking" && p.thinking?.trim()));
+  if (!reasoned) throw new Error("模型未返回可确认的思考段落");
+  console.log("PASS DeepSeek thinking", thinkingLevel);
   console.log("PASS DeepSeek + Pi read");
   if (process.argv[2]) {
     const screenshot = await readFile(process.argv[2]);

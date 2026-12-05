@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build and start all three services
+      - name: Build the three images and start the workbench
         run: |
           bash -n deploy/release.sh
           docker compose config --quiet
@@ -43,6 +43,10 @@ jobs:
           "$RUNNER_TEMP/browser/bin/pip" install -q playwright==1.58.0
           "$RUNNER_TEMP/browser/bin/python" checks/browser.py http://localhost:18080 --chrome "$(command -v google-chrome)" --write-message "CI 同步验证"
           "$RUNNER_TEMP/browser/bin/python" checks/progressive_loading.py http://localhost:18080 --chrome "$(command -v google-chrome)"
+          "$RUNNER_TEMP/browser/bin/python" checks/chat_workflow.py http://localhost:18080 --chrome "$(command -v google-chrome)"
+          docker compose exec -T api python - < checks/agent_contract.py
+          docker compose exec -T agent node --input-type=module < checks/preview_sandbox.mjs
+          docker compose exec -T agent node --input-type=module < checks/search_tools.mjs
           docker compose restart api
           curl --retry 15 --retry-delay 1 --retry-all-errors -fsS http://localhost:18080/api/project |
             jq -e 'any(.messages[]; .text == "CI 同步验证")'

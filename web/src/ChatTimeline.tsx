@@ -1,0 +1,198 @@
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
+import { Brain, CheckCircle2, ChevronDown, FileCode2, FileSearch, GitBranch, Globe, Handshake, History, ListChecks, MonitorCheck, Wrench } from "lucide-react";
+import { Avatar, members } from "./ui";
+import type { Execution, Message, WebSource } from "./useSharedProject";
+import type { MarkdownProps } from "./MessageMarkdown";
+
+const loadMarkdown = () => import("./MessageMarkdown");
+const Markdown = lazy<ComponentType<MarkdownProps>>(() => loadMarkdown().catch(() => ({
+  // 弱网下即使排版资源下载失败，已送达的正文仍可阅读、复制。
+  default: ({ text }: MarkdownProps) => <div className="markdown-fallback">{text}</div>,
+})));
+const noSources: WebSource[] = [];
+const modelSteps = new Set(["narration", "progress", "handoff", "delivery", "consultation", "advice", "review", "reply"]);
+const typesetting = <span className="markdown-placeholder" aria-label="正在排版答复" />;
+
+type AgentBlock = {
+  type: "agent"; key: string; role: string; run?: number | null;
+  firstId?: number; date: string; steps: Message[]; reply?: Message; error?: Message;
+  working: boolean; actions: string[];
+};
+type Row = AgentBlock | { type: "user" | "system"; key: string; date: string; message: Message };
+
+function conversation(messages: Message[], execution: Execution): Row[] {
+  const rows: Row[] = [];
+  const lastBlock = new Map<string, AgentBlock>();
+  const seenRoles = new Set<string>();
+  const current = execution.active;
+  const running = current && ["ready", "running"].includes(current.status) ? current : null;
+  const finalIds = new Map<number, number>();
+  for (const m of messages) {
+    if (!m.run_id) continue;
+    // 旧记录可能在验收前写入多条回复。保留过程，只有成功收尾的最后一条独立展示。
+    if (m.kind === "reply") finalIds.set(m.run_id, m.id);
+    if (m.kind === "error" || m.author === "system") finalIds.delete(m.run_id);
+  }
+  function newBlock(role: string, run: AgentBlock["run"], date: string, firstId?: number) {
+    // 首条状态常比执行事件晚到。占位和真实角色用同一把 key，保留动画与手动折叠状态。
+    const roleKey = "run" + run + "-" + role;
+    const key = run && !seenRoles.has(roleKey) ? roleKey : "m" + firstId;
+    seenRoles.add(roleKey);
+    const block: AgentBlock = {type: "agent", key, role, run, firstId, date, steps: [], working: false, actions: []};
+    rows.push(block);
+    if (running && run === running.id) {
+      lastBlock.delete(role);
+      lastBlock.set(role, block);
+    }
+    return block;
+  }
+  for (const m of messages) {
+    // 升级前无作者的普通留言由用户发送。保留独立的系统通知样式。
+    const author = m.author || ((!m.kind || m.kind === "message") ? "user" : "团队助手");
+    if (author === "user" || author === "system") {
+      rows.push({type: author, key: "m"+m.id, date: m.created_at, message: m});
+      continue;
+    }
+    const prev = rows.at(-1);
+    const block = prev?.type === "agent" && prev.role === author && prev.run === m.run_id && !prev.reply && !prev.error
+      ? prev : newBlock(author, m.run_id, m.created_at, m.id);
+    if (m.kind === "reply" && (!m.run_id || finalIds.get(m.run_id) === m.id)) {
+      if (!m.run_id || m.run_id !== current?.id) block.reply = m;
+    }
+    else if (m.kind === "error") block.error = m;
+    else if (m.kind !== "status" || m.text !== author + " 正在处理") block.steps.push(m);
+  }
+  if (running) {
+    // 收到用户消息到角色首次调用模型之间也有可见反馈，刷新时从服务端状态重建。
+    if (!lastBlock.size) {
+      const request = messages.find(m => m.run_id === running.id);
+      newBlock(running.recipient, running.id, request?.created_at || "", request?.id);
+    }
+    const last = [...lastBlock.values()].at(-1);
+    if (last && !last.steps.some(s => s.kind === "delivery" || s.kind === "advice")) last.working = true;
+    else if (lastBlock.has(running.recipient)) lastBlock.get(running.recipient)!.working = true;
+    for (const action of execution.activeTools || []) {
+      const block = lastBlock.get(action.role);
+      if (block) { block.working = true; block.actions.push(action.label); }
+    }
+  }
+  return rows;
+}
+
+function stepLabel(m: Message) {
+  switch (m.kind) {
+    case "web_search": return [Globe, "联网搜索"] as const;
+    case "tool":
+      if (m.text.startsWith("查阅项目记录")) return [FileSearch, "查阅项目记录"] as const;
+      if (m.text.startsWith("读取 V")) return [FileCode2, "读取源码"] as const;
+      return [History, "查阅记录"] as const;
+    case "handoff": return [GitBranch, "分派任务"] as const;
+    case "delivery": return [Handshake, "成员交付"] as const;
+    case "consultation": return [GitBranch, "请教成员"] as const;
+    case "advice": return [Handshake, "成员答复"] as const;
+    case "version": return [FileCode2, "保存源码"] as const;
+    case "build": return [Wrench, "构建作品"] as const;
+    case "check": return [MonitorCheck, "可视化检查"] as const;
+    case "review": return [ListChecks, "版本验收"] as const;
+    case "tool_error": return [Wrench, "工具执行异常"] as const;
+    default: return [ListChecks, "工作进展"] as const;
+  }
+}
+
+function AgentTurn({ block, sources, historyEnd, fresh }: { block: AgentBlock; sources: WebSource[]; historyEnd: number; fresh: boolean }) {
+  const [toggle, setToggle] = useState<{ working: boolean; open: boolean }>();
+  const open = toggle?.working === block.working ? toggle.open : block.working;
+  const body = useRef<HTMLDivElement>(null);
+  const wasOpened = useRef(false);
+  const wasWorking = useRef(false);
+  const replyId = block.reply?.id;
+  const [visibleReply, setVisibleReply] = useState(() => replyId && replyId <= historyEnd ? replyId : undefined);
+  useLayoutEffect(() => {
+    if (open) wasOpened.current = true;
+    if (block.working) wasWorking.current = true;
+  }, [open, block.working]);
+  useLayoutEffect(() => {
+    if (!replyId || replyId === visibleReply) return;
+    // 等待本次真实发生的收起过渡。已折叠、历史回复或减少动态效果时可立即显示。
+    const folds = block.run
+      ? body.current?.closest(".timeline-content")?.querySelectorAll(`.agent-turn[data-run="${block.run}"] .chat-fold[data-open="false"]`)
+      : body.current?.querySelectorAll('.chat-fold[data-open="false"]');
+    const closing = Array.from(folds ?? []).flatMap(el => el.getAnimations())
+      .filter(a => "transitionProperty" in a && a.transitionProperty === "grid-template-rows");
+    if (!closing.length) { setVisibleReply(replyId); return; }
+    let current = true;
+    Promise.allSettled(closing.map(a => a.finished)).then(() => { if (current) setVisibleReply(replyId); });
+    return () => { current = false; };
+  }, [block.run, replyId, visibleReply]);
+  const index = members.findIndex(m => m[0] === block.role);
+  const stepCount = block.steps.filter(m => m.kind !== "narration").length;
+  return <article className={"agent-turn" + (fresh ? " turn-enter" : "")} data-author={block.role} data-run={block.run} aria-label={block.role + " 的回复"}>
+    <header className="agent-identity"><Avatar index={Math.max(index, 0)} />
+      <span>{block.role}</span>{index >= 0 && <small>{members[index][1]}</small>}
+    </header>
+    <div className="agent-body" ref={body}>
+      {block.steps.length > 0 && <div className="workflow">
+        <button className="workflow-toggle" aria-expanded={open} aria-controls={"steps-"+block.key}
+          onClick={() => setToggle({working: block.working, open: !open})}>
+          {block.working ? <Brain size={15}/> : <CheckCircle2 size={15}/>}
+          {block.working || !stepCount ? "工作流程" : "已处理 " + stepCount + " 个步骤"}
+          <ChevronDown className={open ? "up" : ""} size={14}/>
+        </button>
+        <div id={"steps-"+block.key} className="chat-fold" data-open={open} aria-hidden={!open} inert={!open}>
+          <div className="fold-clip"><ol className="workflow-steps">
+            {(open || wasOpened.current) && block.steps.map(m => {
+              const narrated = m.kind === "narration";
+              const [Icon, label] = stepLabel(m);
+              const evidence = m.kind === "check" && m.text.match(/#(\d+)$/)?.[1];
+              return <li key={m.id} className={m.id > historyEnd ? "step-enter" : undefined}>
+                {!narrated && <div className="step-label"><Icon size={14}/>{label}</div>}
+                {modelSteps.has(m.kind || "") ? <Suspense fallback={typesetting}><Markdown text={m.text}/></Suspense> : <p>{m.text}</p>}
+                {m.kind === "web_search" && (m.sources?.length
+                  ? <ul className="search-sources">{m.sources.filter(s => /^https?:\/\//i.test(s.url)).map(s =>
+                      <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></li>)}</ul>
+                  : <p>未找到相关来源</p>)}
+                {evidence && <a href={"/api/checks/"+evidence+"/image"} target="_blank" rel="noreferrer">查看检查截图</a>}
+              </li>;
+            })}
+          </ol></div>
+        </div>
+      </div>}
+      {(block.working || wasWorking.current) &&
+        <div className="chat-fold working-fold" data-open={block.working} aria-hidden={!block.working} inert={!block.working}>
+          <div className="fold-clip"><div className="agent-working"><i aria-hidden="true"/>{block.actions.length
+            ? "正在执行 · " + block.actions.join("、") : block.role + " 正在思考"}</div></div>
+        </div>}
+      {block.reply && visibleReply === replyId && <Suspense fallback={typesetting}>
+        <div className={"agent-result" + (block.reply.id > historyEnd ? " answer-enter" : "")} aria-label="最终答复">
+          <div className="answer-content"><Markdown text={block.reply.text} sources={sources}/></div>
+        </div>
+      </Suspense>}
+      {block.error && <p className="agent-failure">{block.error.text}</p>}
+    </div>
+  </article>;
+}
+
+export function ChatTimeline({messages, execution}: {messages: Message[]; execution: Execution}) {
+  // 初次快照或重新打开对话时直接展示历史；只有这次打开后收到的消息才播放入场。
+  const [historyEnd] = useState(() => messages.at(-1)?.id ?? 0);
+  const [initialRun] = useState(execution.active?.id);
+  const active = !!execution.active;
+  useEffect(() => { if (active) void loadMarkdown().catch(() => {}); }, [active]);
+  const rows = conversation(messages, execution);
+  const sourcesByRun = new Map<number, WebSource[]>();
+  for (const m of messages) {
+    if (m.run_id && m.sources?.length)
+      sourcesByRun.set(m.run_id, [...(sourcesByRun.get(m.run_id) || []), ...m.sources.filter(s => /^https?:\/\//i.test(s.url))]);
+  }
+  return <>{rows.map((row, index) => {
+    const date = new Date(row.date);
+    const showDate = row.date && (!index || date.toDateString() !== new Date(rows[index-1].date).toDateString());
+    return <Fragment key={row.key}>
+      {showDate && <time className="day" dateTime={row.date}>{date.toLocaleDateString("zh-CN", {month:"long", day:"numeric"})}</time>}
+      {row.type === "agent" ? <AgentTurn block={row} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
+        fresh={row.firstId === undefined ? row.run !== initialRun : row.firstId > historyEnd}/> : row.type === "user" ?
+        <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><p className="bubble" title={date.toLocaleString("zh-CN")}>{row.message.text}</p></article>
+        : <p className="system-notice">{row.message.text}</p>}
+    </Fragment>;
+  })}</>;
+}

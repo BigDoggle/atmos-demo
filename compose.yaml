@@ -39,10 +39,17 @@ services:
 
   agent:
     build: ./agent
+    depends_on:
+      sandbox:
+        condition: service_healthy
     environment:
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      AGENT_THINKING_LEVEL: ${AGENT_THINKING_LEVEL:-low}
+      AGENT_WEB_SEARCH_ROLES: ${AGENT_WEB_SEARCH_ROLES-all}
+      EXA_API_KEY: ${EXA_API_KEY:-}
     volumes:
       - agent-memory:/data
+      - sandbox-ipc:/sandbox-ipc:ro
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -50,8 +57,39 @@ services:
       retries: 8
     restart: unless-stopped
 
+  # 复用 Agent 镜像运行独立构建与 Chromium，仅通过 Unix socket 收发作品和证据。
+  sandbox:
+    extends:
+      file: images.yaml
+      service: agent
+    pull_policy: never
+    command: ["node", "sandbox.mjs"]
+    network_mode: none
+    read_only: true
+    init: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 900m
+    cpus: 1.25
+    pids_limit: 384
+    tmpfs:
+      - /tmp:rw,size=256m
+    environment:
+      HOME: /tmp
+      RAYON_NUM_THREADS: "2"
+      GOMAXPROCS: "2"
+    volumes:
+      - sandbox-ipc:/sandbox-ipc
+    healthcheck:
+      test: ["CMD", "node", "--input-type=module", "-e", "import {sandbox} from './sandbox.mjs'; await sandbox('health',{})"]
+      interval: 10s
+      timeout: 4s
+      retries: 8
+    restart: unless-stopped
+
 volumes:
   workbench:
   agent-memory:
+  sandbox-ipc:
   certificates:
   caddy-config:

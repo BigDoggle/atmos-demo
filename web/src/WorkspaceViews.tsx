@@ -25,7 +25,7 @@ import entry from "../preview.html?raw";
 import component from "./preview.tsx?raw";
 import stylesheet from "./preview.css?raw";
 
-const files: Record<string, string> = {
+const exampleFiles: Record<string, string> = {
   "preview.html": entry,
   "src/preview.tsx": component,
   "src/preview.css": stylesheet,
@@ -33,14 +33,35 @@ const files: Record<string, string> = {
 
 const SourceEditor = lazy(() => import("./SourceEditor"));
 
-export function CodePanel({ theme }: { theme: "dark" | "light" }) {
+export function CodePanel({ theme, version }: { theme: "dark" | "light"; version:number }) {
+  const [source, setSource] = useState<{version:number; files:Record<string,string>}>();
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    if (!version) return;
+    const controller = new AbortController();
+    setError(false);
+    fetch("/api/versions/"+version,{signal:controller.signal}).then(async r => {
+      if (!r.ok) throw Error();
+      const result = await r.json();
+      if (!controller.signal.aborted) setSource({version,files:result.files});
+    }).catch(()=>{if (!controller.signal.aborted) setError(true);});
+    return () => controller.abort();
+  },[version]);
+  if (version && source?.version !== version) return <div className="center-empty">{error ? "源码读取失败" : "正在读取源码"}</div>;
+  const files = version ? source!.files : exampleFiles;
+  if (!Object.keys(files).length) return <div className="center-empty">这个源码版本没有文件</div>;
+  return <SourceFiles key={version} theme={theme} version={version} files={files} />;
+}
+
+function SourceFiles({theme,version,files}:{theme:"dark"|"light"; version:number; files:Record<string,string>}) {
+  const draftKey = version ? "drafts-v"+version : "preview-drafts";
   const [path, setPath] = useState(() => {
     const last = readPreference("preview-file");
-    return last && Object.hasOwn(files, last) ? last : "src/preview.tsx";
+    return last && Object.hasOwn(files, last) ? last : version ? Object.keys(files)[0] : "src/preview.tsx";
   });
   const [edits, setEdits] = useState<Record<string, string>>(() => {
     try {
-      const value = JSON.parse(readPreference("preview-drafts") || "{}");
+      const value = JSON.parse(readPreference(draftKey) || "{}");
       return Object.fromEntries(
         Object.entries(value).filter(
           ([k, v]) => Object.hasOwn(files, k) && typeof v === "string",
@@ -63,7 +84,7 @@ export function CodePanel({ theme }: { theme: "dark" | "light" }) {
     if (text === files[path]) delete next[path];
     else next[path] = text;
     setEdits(next);
-    writePreference("preview-drafts", JSON.stringify(next));
+    writePreference(draftKey, JSON.stringify(next));
   }
   async function copy() {
     try {
@@ -180,7 +201,7 @@ export function CodePanel({ theme }: { theme: "dark" | "light" }) {
           {copied ||
             (edits[path] !== undefined
               ? "草稿已保存在此浏览器"
-              : "预览示例源码")}
+              : version ? "源码 V"+version : "预览示例源码")}
           <span title="此阶段的修改仅保存在此浏览器。">本机草稿</span>
         </footer>
       </section>
@@ -188,7 +209,7 @@ export function CodePanel({ theme }: { theme: "dark" | "light" }) {
   );
 }
 
-export function HistoryPanel({ close }: { close: () => void }) {
+export function HistoryPanel({ close, version }: { close: () => void; version:number }) {
   return (
     <section className="history-panel">
       <header>
@@ -202,7 +223,7 @@ export function HistoryPanel({ close }: { close: () => void }) {
       <div className="history-tab">版本</div>
       <div className="center-empty">
         <History size={28} />
-        <p>还没有代码版本</p>
+        <p>{version ? "当前源码版本 V"+version : "还没有代码版本"}</p>
       </div>
     </section>
   );
@@ -248,11 +269,15 @@ export function AssetsPanel() {
 export function Overview({
   preview,
   model,
+  thinking,
+  searchRoles,
   showCode,
   showPreview,
 }: {
   preview: string;
   model?: string;
+  thinking?: string;
+  searchRoles?: string[];
   showCode: () => void;
   showPreview: () => void;
 }) {
@@ -300,6 +325,8 @@ export function Overview({
           <Waypoints /> 模型
         </dt>
         <dd>{model || "暂不可用"}</dd>
+        {thinking && <><dt><Waypoints /> 思考强度</dt><dd>{thinking}</dd></>}
+        {searchRoles && <><dt><Search /> 联网搜索</dt><dd>{searchRoles.length ? searchRoles.join("、") : "已关闭"}</dd></>}
       </dl>
     </section>
   );

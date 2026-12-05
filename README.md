@@ -2,7 +2,7 @@
 
 [打开公网工作台](https://atomsdemo.bigdoggy.cn) · [单独打开预览](https://preview.47-238-236-186.sslip.io)
 
-一个面向多 Agent 网站开发的共享工作台。初始化版本提供跨设备项目留言、SQLite 持久化、SSE 同步、独立来源的 Vite 示例预览，以及内网 Pi 运行时。留言会保存到项目时间线。团队派工、生成源码、代码编辑器和版本验收属于后续实现，详见[工作台设计](docs/工作台设计.md)。
+一个面向多 Agent 网站开发的共享工作台。带有 Agent 的开发版支持 Mike 派工、直接点名成员和 Alex 工程师模式。角色通过 Pi 调用 DeepSeek，主动查询共享记录，各自保留可重开的 JSONL 会话。Alex 可以生成、追改多文件 React 作品，构建版本并用独立 Chromium 操作作品。工作台显示实际的交付、验收结论和截图。完整范围见[工作台设计](docs/工作台设计.md)。
 
 ## 本地启动
 
@@ -13,7 +13,21 @@ docker compose up -d --build
 docker compose ps
 ```
 
-打开[本地工作台](http://localhost:18080)，预览可在[独立来源](http://localhost:18081)打开。在两个浏览器窗口发送一条留言可以验证同步，重启服务后消息仍在。普通 `docker compose down` 保留持久卷。
+打开[本地工作台](http://localhost:18080)，预览可在[独立来源](http://localhost:18081)打开。要执行 Agent 任务，请通过当前环境或本机 `.env` 提供 `DEEPSEEK_API_KEY`。输入制作网页的需求即可开始。在输入框左下角的加号菜单中可切换团队模式。执行中提交的新消息进入共享队列，正常结束后队首自动发出。失败或中断时可在输入框上方继续或结束这轮。普通 `docker compose down` 保留数据库、产物与角色记忆。
+
+### Agent 的执行链路
+
+八个角色默认启用 DeepSeek 的 `low` 思考强度，并可通过 Pi 的 MCP 客户端使用 Exa 搜索公开网页。工作流程保留实际来源链接。可在项目概览查看当前启用的成员，在部署环境按角色调整权限。[思考与联网搜索配置](docs/Agent运行配置.md#调整思考和搜索权限)
+
+FastAPI 将用户需求和轮次一起写入 SQLite，Pi 工作进程领取租约。团队模式默认交给 Mike，点名消息交给对应角色，工程师模式直接交给 Alex。每个角色可以按条目 ID 查询自己的原始记忆，或按作者、关键词、消息 ID 查询公开记录。聊天左侧按角色展示实际步骤和工具状态，整轮成功后显示一次最终答复。多端通过 SSE 同步工作流程、验收和队列。完整提示词、工具权限与运行组件见 [Agent 运行配置](docs/Agent运行配置.md)。
+
+Alex 提交的一批源码变更形成一个版本。隔离容器用虚拟文件系统解析 TSX 和 CSS，再由固定配置的 Vite 打包 React 框架。构建失败时工作台显示当前源码版和最近可运行的预览版。Chromium 打开该版本的同一组产物，按角色指定的动作点击、输入、刷新或核对文字，保存操作结果与截图。首次生成须有桌面和手机视口证据才能通过验收。代码面板可以查看真实版本源码，人工编辑目前按版本保留本机草稿。
+
+三个发布镜像运行四个容器。构建与浏览器检查容器 `sandbox` 和 `agent` 使用同一镜像摘要，前者关闭网络、使用只读根文件系统、限制内存和 CPU，仅通过 Unix socket 接收作品与检查请求。它不挂载 SQLite、角色记忆或模型密钥。桌面与手机检查依次使用 Chromium。
+
+可在空的独立测试项目中用 `python checks/agent_flow.py <工作台地址> --chrome <浏览器路径>` 执行真实模型验收。它会发出一条团队需求并排队一条工程师追改，在两个浏览器上下文核对作品与截图，产生模型调用费用。CI 通过 `checks/agent_contract.py` 和 `checks/preview_sandbox.mjs` 覆盖队列幂等、失效租约、真实构建及双视口操作，使用离线测试源码。
+
+用 `python checks/agent_dialogue.py <独立空工作台地址> --chrome <浏览器路径>` 可从真实输入框验证同角色续聊、换角色后承接或开启独立话题、点名专家协作以及回答语言。原始答复和公开工具事件保存在 `artifacts/agent-dialogue/real-replies.json`。
 
 ## 公网部署
 
@@ -30,7 +44,7 @@ Caddy 在公网模式申请并续期证书。API、SQLite 与 Agent 运行时仅
 
 ### GitHub Actions 自动发布
 
-PR 会构建三个服务，并在临时 SQLite 数据库上验证双端消息同步、重启恢复及独立预览。推送 `main` 还会将通过测试的镜像推送到 GHCR，再通过 SSH 通知香港 ECS 拉取本次构建的三个镜像摘要。可在 [Actions](https://github.com/BigDoggle/atmos-demo/actions/workflows/delivery.yml) 查看每次发布，也可以手动重跑当前 `main`。
+PR 会构建三个镜像，并在临时 SQLite 数据库上验证双端消息同步、重启恢复及独立预览。推送 `main` 还会将通过测试的镜像推送到 GHCR，再通过 SSH 通知香港 ECS 拉取本次构建的三个镜像摘要。可在 [Actions](https://github.com/BigDoggle/atmos-demo/actions/workflows/delivery.yml) 查看每次发布，也可以手动重跑当前 `main`。
 
 服务器串行切换版本，跳过已被新提交取代的任务。发布会检查正式 SQLite、Pi、独立预览和 HTTPS 返回的提交号。若切换后检查失败，会用之前记录的 Compose 配置和镜像恢复服务。SQLite、Pi 数据和证书使用原有命名卷；镜像回退不回滚业务数据。查询当前线上提交可访问 [健康接口](https://atomsdemo.bigdoggy.cn/api/health) 的 `revision`。
 

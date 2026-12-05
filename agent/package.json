@@ -11,6 +11,13 @@
     "smoke": "node smoke.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.8.0"
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-mcp": "1.8.0",
+    "esbuild": "0.27.3",
+    "playwright-core": "1.58.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typebox": "1.3.27",
+    "vite": "8.4.1"
   }
 }

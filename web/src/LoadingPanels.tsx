@@ -25,12 +25,15 @@ function PreviewSkeleton() {
 
 export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  // 已生成作品始终在另一个来源运行，使该作品可以使用自身的浏览器存储。
+  const workOrigin = url && /^https?:\/\//.test(url) && /\/v\/\d+\/index\.html$/.test(url) &&
+    new URL(url).origin !== window.location.origin ? new URL(url).origin : null;
   const [state, setState] = useState<"pending" | "ready" | "slow">("pending");
   useEffect(() => {
-    // sandbox 没有 allow-same-origin。每次刷新都新建 iframe，只接收本次窗口发来的就绪信号。
+    // 固定示例使用不透明来源，生成作品使用自己的预览来源；均只接收本次 iframe 的信号。
     const slow = window.setTimeout(() => setState("slow"), 20000);
     const receive = (event: MessageEvent) => {
-      if (event.origin === "null" && event.source === frame.current?.contentWindow &&
+      if (event.origin === (workOrigin || "null") && event.source === frame.current?.contentWindow &&
           event.data === "atmos:preview-ready") {
         clearTimeout(slow);
         setState("ready");
@@ -47,11 +50,11 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
       clearTimeout(slow);
       window.removeEventListener("message", receive);
     };
-  }, [url]);
+  }, [url, workOrigin]);
 
   return (
     <div className="preview-stage" aria-busy={state === "pending"}>
-      <iframe ref={frame} title="独立应用预览" src={url || undefined} sandbox="allow-scripts"
+      <iframe ref={frame} title="独立应用预览" src={url || undefined} sandbox={workOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
         referrerPolicy="no-referrer" tabIndex={state === "ready" ? 0 : -1}
         aria-hidden={state !== "ready"}
         suppressHydrationWarning

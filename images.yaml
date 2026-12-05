@@ -1,0 +1,4 @@
+# 本地使用 Compose 构建的 Agent 镜像；release.sh 在每个发布目录中将此映射换成已测试的镜像摘要。
+services:
+  agent:
+    image: ${COMPOSE_PROJECT_NAME:-atmos-demo}-agent

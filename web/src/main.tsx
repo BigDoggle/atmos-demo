@@ -47,6 +47,7 @@ import {
   HistoryPanel,
   Overview,
 } from "./WorkspaceViews";
+import { ChatTimeline } from "./ChatTimeline";
 import { useSharedProject } from "./useSharedProject";
 import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
 import {
@@ -108,6 +109,7 @@ export function Workbench() {
   const [copyHint, setCopyHint] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
+  const timeline = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const keepBottom = useRef(true);
   const form = useRef<HTMLFormElement>(null);
@@ -143,7 +145,18 @@ export function Workbench() {
   useEffect(() => {
     if (feed.current && keepBottom.current)
       feed.current.scrollTop = feed.current.scrollHeight;
-  }, [project.items, home, mobileWork, chat]);
+  }, [project.items, project.execution, home, mobileWork, chat]);
+  useEffect(() => {
+    const list = timeline.current;
+    const container = feed.current;
+    if (!list || !container) return;
+    // Markdown 排版和折叠会在消息到达后继续改变高度。只为本来就在底部的读者跟随。
+    const observer = new ResizeObserver(() => {
+      if (keepBottom.current) container.scrollTop = container.scrollHeight;
+    });
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [project.historyReady, home, chat]);
   function pick(next: View) {
     if (next === "preview") setPreviewOpened(true);
     setView(next);
@@ -202,7 +215,7 @@ export function Workbench() {
     if (home && project.draft.trim()) enterProject();
     keepBottom.current = true;
     setPopup(null);
-    await project.submit(e);
+    await project.submit(e, team);
   }
   function share() {
     setCopyHint("");
@@ -244,7 +257,7 @@ export function Workbench() {
           value={project.draft}
           disabled={project.busy}
           placeholder={
-            team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
+            project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
           }
           onChange={(e) => {
             project.setDraft(e.target.value);
@@ -498,7 +511,7 @@ export function Workbench() {
               />
             </header>
             {history ? (
-              <HistoryPanel close={() => setHistory(false)} />
+              <HistoryPanel version={project.execution.version} close={() => setHistory(false)} />
             ) : (
               <>
                 {task && (
@@ -564,43 +577,28 @@ export function Workbench() {
                     ) : (
                       <ChatSkeleton />
                     )
-                  ) : project.items.length ? (
-                    project.items.map((item, i) => {
-                      const d = new Date(item.created_at);
-                      const date = d.toLocaleDateString("zh-CN", {
-                        month: "long",
-                        day: "numeric",
-                      });
-                      const newDay =
-                        !i ||
-                        d.toDateString() !==
-                          new Date(
-                            project.items[i - 1].created_at,
-                          ).toDateString();
-                      return (
-                        <article key={item.id}>
-                          {newDay && (
-                            <time className="day" dateTime={item.created_at}>
-                              {date}
-                            </time>
-                          )}
-                          <p
-                            className="bubble"
-                            title={d.toLocaleString("zh-CN")}
-                          >
-                            {item.text}
-                          </p>
-                        </article>
-                      );
-                    })
-                  ) : (
-                    <div className="chat-empty">
+                  ) : (<>
+                    <div className="timeline-content" ref={timeline}>
+                      <ChatTimeline messages={project.items} execution={project.execution} />
+                    </div>
+                    {!project.items.length && !project.execution.active && <div className="chat-empty">
                       <Mark />
                       <h1>你想构建什么？</h1>
-                    </div>
-                  )}
+                    </div>}
+                  </>)}
                 </div>
                 <div className="compose-dock">
+                  {project.execution.active && <div className="run-strip">
+                    {["failed","interrupted"].includes(project.execution.active.status) ? <>
+                      <span>本轮待处理</span>
+                      <button onClick={() => project.recover("resume")}>继续这轮</button>
+                      <button onClick={() => project.recover("skip")}>结束这轮</button>
+                    </> : <span>{project.execution.active.recipient} · 本轮处理中</span>}
+                  </div>}
+                  {project.execution.queue.length > 0 && <details className="run-queue" open>
+                    <summary>待发送队列（{project.execution.queue.length}）</summary>
+                    <ol>{project.execution.queue.map(q=><li key={q.id}>{q.text}</li>)}</ol>
+                  </details>}
                   <div className="connection-strip">
                     {connection()}
                     <button onClick={() => pick("overview")}>项目概览</button>
@@ -827,22 +825,27 @@ export function Workbench() {
                 hidden={view !== "preview"}
                 className={"preview-holder " + (phone ? "phone" : "")}
               >
-                <PreviewPanel
+                {project.execution.version > 0 && <div className="version-strip">
+                  当前源码 V{project.execution.version} · {project.execution.previewVersion ? "预览 V"+project.execution.previewVersion : "尚无可运行预览"}
+                </div>}
+                {project.execution.version > 0 && !project.execution.previewVersion ? <div className="center-empty">等待成功构建</div> : <PreviewPanel
                   key={previewUrl + ":" + reload}
                   url={previewUrl}
                   onRetry={() => setReload((n) => n + 1)}
-                />
+                />}
               </div>
               {view === "overview" && (
                 <Overview
                   preview={project.preview}
                   model={project.runtime?.model}
+                  thinking={project.runtime?.thinking_level}
+                  searchRoles={project.runtime?.web_search?.roles}
                   showCode={() => pick("code")}
                   showPreview={() => pick("preview")}
                 />
               )}
               {view === "assets" && <AssetsPanel />}
-              {view === "code" && <CodePanel theme={theme} />}
+              {view === "code" && <CodePanel theme={theme} version={project.execution.version} />}
             </div>
           </section>
         </div>

@@ -1,20 +1,29 @@
 import { useEffect, useLayoutEffect, useState, type FormEvent } from "react";
 
-type Message = { id: number; text: string; created_at: string };
-type Snapshot = { messages: Message[]; cursor: number; preview: string };
-type Runtime = { runtime: string; model: string; key_configured: boolean };
+export type WebSource = { title: string; url: string };
+export type Message = { id: number; text: string; created_at: string; author?: string; kind?: string; run_id?: number | null; version?: number | null; sources?: WebSource[] };
+export type Execution = {
+  active: {id: number; recipient: string; status: string} | null;
+  queue: {id:number; text:string; recipient:string}[];
+  activeTools?: {role:string; call_id:string; label:string}[];
+  version:number; previewVersion:number;
+};
+const idle: Execution = {active:null, queue:[], version:0, previewVersion:0};
+type Snapshot = { messages: Message[]; cursor: number; preview: string; execution?:Execution };
+type Runtime = { runtime: string; model: string; key_configured: boolean; thinking_level?: string; web_search?: {provider:string; roles:string[]} };
 
 export function useSharedProject() {
   const [items, setItems] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
   const [preview, setPreview] = useState("");
+  const [execution, setExecution] = useState<Execution>(idle);
   const [runtime, setRuntime] = useState<Runtime>();
   const [sync, setSync] = useState("连接中");
 
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState<{ text: string; id: string }>();
+  const [attempt, setAttempt] = useState<{ text: string; id: string; team:boolean; anchor:number }>();
   const [retry, setRetry] = useState(0);
 
   useLayoutEffect(() => {
@@ -43,11 +52,13 @@ export function useSharedProject() {
         if (!alive) return;
         setPreview(project.preview);
         setItems(project.messages);
+        setExecution(project.execution ?? idle);
         setHistoryReady(true);
         events = new EventSource("/api/events?after=" + project.cursor);
         events.onopen = () => setSync("已同步");
         events.onerror = () => setSync("重新连接中");
         events.onmessage = (event) => receive(JSON.parse(event.data));
+        events.addEventListener("execution", event => setExecution(JSON.parse(event.data)));
       } catch {
         if (alive) setSync("连接失败");
       }
@@ -65,13 +76,13 @@ export function useSharedProject() {
     };
   }, [retry]);
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent, team:boolean) {
     event.preventDefault();
     const text = draft.trim();
     if (busy || !text) return;
     // 首次提交可能已落库，重试同一正文时复用请求标识。
     const current =
-      attempt?.text === text ? attempt : { text, id: crypto.randomUUID() };
+      attempt?.text === text ? attempt : { text, team, anchor:items.at(-1)?.id ?? 0, id: crypto.randomUUID() };
     setAttempt(current);
     setBusy(true);
     setError("");
@@ -79,10 +90,11 @@ export function useSharedProject() {
       const response = await fetch("/api/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation_id: current.id, text }),
+        body: JSON.stringify({ operation_id: current.id, text, team:current.team, anchor:current.anchor }),
       });
       if (!response.ok) throw Error();
-      receive(await response.json());
+      const saved = await response.json();
+      if (!saved.queued) receive(saved);
       setDraft("");
       setAttempt(undefined);
     } catch {
@@ -95,7 +107,17 @@ export function useSharedProject() {
   return {
     items,
     historyReady,
-    preview,
+    preview: preview && execution.previewVersion ? preview.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
+    execution,
+    recover: async (decision: "resume" | "skip") => {
+      if (!execution.active) return;
+      try {
+        const response = await fetch("/api/runs/"+execution.active.id+"/"+decision,{method:"POST"});
+        if (!response.ok) throw Error();
+        setExecution(await response.json());
+        setError("");
+      } catch { setError("任务状态已变化，请刷新后重试。"); }
+    },
     runtime,
     sync,
     retryConnection: () => {
