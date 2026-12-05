@@ -1,0 +1,116 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: #faf8f3;
+  color: #302e2a;
+  font:
+    15px system-ui,
+    "Microsoft YaHei",
+    sans-serif;
+}
+.preview-page {
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+.preview-page header {
+  margin: 0 6%;
+  height: 62px;
+  border-bottom: 1px solid #dedbd3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.preview-page header span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font:
+    600 17px Georgia,
+    "Songti SC",
+    serif;
+}
+.preview-page header time {
+  font-size: 12px;
+  color: #76736b;
+}
+.stage {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: 32px 18px 58px;
+}
+.specimen {
+  position: relative;
+  text-align: center;
+  width: min(100%, 428px);
+  padding: 36px 36px 38px;
+  border: 1px solid #e1dcd2;
+  background: #fffdf8;
+  box-shadow: 0 3px 12px #30261605;
+}
+.ruler {
+  height: 10px;
+  width: 104px;
+  margin: auto;
+  background: repeating-linear-gradient(
+    90deg,
+    #a99c86 0 1px,
+    transparent 1px 8px
+  );
+  mask-image: linear-gradient(0deg, #000, transparent);
+}
+h1 {
+  font:
+    500 20px Georgia,
+    "Songti SC",
+    "STSong",
+    serif;
+  margin: 25px 0 0;
+}
+output {
+  display: block;
+  margin: 0 0 16px;
+  font:
+    normal clamp(76px, 9vw, 118px) / 1.15 Georgia,
+    serif;
+  letter-spacing: -0.07em;
+  font-variant-numeric: tabular-nums;
+}
+button {
+  cursor: pointer;
+  border: 0;
+  border-radius: 40px;
+  padding: 11px 24px;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  background: #a35130;
+  color: white;
+  font: inherit;
+}
+button:hover {
+  background: #874227;
+}
+button:focus-visible {
+  outline: 3px solid #4169db;
+  outline-offset: 3px;
+}
+.sample {
+  font: 18px monospace;
+  color: #3e382e;
+}
+@media (max-width: 480px) {
+  .preview-page header {
+    height: 54px;
+  }
+  .specimen {
+    padding: 28px 16px;
+  }
+  .stage {
+    padding-bottom: 32px;
+  }
+}

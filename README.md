@@ -1,6 +1,6 @@
 # Atmos 共享工作台
 
-[打开公网工作台](https://atmos.47-238-236-186.sslip.io) · [单独打开预览](https://preview.47-238-236-186.sslip.io)
+[打开公网工作台](https://atomsdemo.bigdoggy.cn) · [单独打开预览](https://preview.47-238-236-186.sslip.io)
 
 一个面向多 Agent 网站开发的共享工作台。初始化版本提供跨设备项目留言、SQLite 持久化、SSE 同步、独立来源的 Vite 示例预览，以及内网 Pi 运行时。留言会保存到项目时间线。团队派工、生成源码、代码编辑器和版本验收属于后续实现，详见[工作台设计](docs/工作台设计.md)。
 
@@ -32,7 +32,7 @@ Caddy 在公网模式申请并续期证书。API、SQLite 与 Agent 运行时仅
 
 PR 会构建三个服务，并在临时 SQLite 数据库上验证双端消息同步、重启恢复及独立预览。推送 `main` 还会将通过测试的镜像推送到 GHCR，再通过 SSH 通知香港 ECS 拉取本次构建的三个镜像摘要。可在 [Actions](https://github.com/BigDoggle/atmos-demo/actions/workflows/delivery.yml) 查看每次发布，也可以手动重跑当前 `main`。
 
-服务器串行切换版本，跳过已被新提交取代的任务。发布会检查正式 SQLite、Pi、独立预览和 HTTPS 返回的提交号。若切换后检查失败，会用之前记录的 Compose 配置和镜像恢复服务。SQLite、Pi 数据和证书使用原有命名卷；镜像回退不回滚业务数据。查询当前线上提交可访问 [健康接口](https://atmos.47-238-236-186.sslip.io/api/health) 的 `revision`。
+服务器串行切换版本，跳过已被新提交取代的任务。发布会检查正式 SQLite、Pi、独立预览和 HTTPS 返回的提交号。若切换后检查失败，会用之前记录的 Compose 配置和镜像恢复服务。SQLite、Pi 数据和证书使用原有命名卷；镜像回退不回滚业务数据。查询当前线上提交可访问 [健康接口](https://atomsdemo.bigdoggy.cn/api/health) 的 `revision`。
 
 生产环境设置位于 GitHub 的 `production` Environment，部署分支为 `main`。专用密钥保存在 `ATMOS_DEPLOY_KEY`，`SSH_HOST`、`SSH_KNOWN_HOSTS` 和 `WORKBENCH_ORIGIN` 是环境变量。SSH 主机公钥通过已认证的 Workbench 通道核对。ECS 上的 `atmos-deploy` 用户只能调用项目发布入口；拉取镜像使用当次作业的只读令牌。DeepSeek 密钥由服务器的 `/opt/atmos-demo/.env` 提供。
 

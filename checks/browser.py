@@ -47,6 +47,21 @@ def check(args):
             frame.get_by_role("button", name="增加一次").click()
             expect(frame.locator("output")).to_have_text("01")
 
+        # 切换工具保留 iframe 实例；代码草稿在此浏览器刷新后仍可继续编辑。
+        toolbar = left.get_by_role("toolbar", name="工作区工具")
+        toolbar.get_by_role("button", name="代码").click()
+        left.get_by_role("button", name="preview.css", exact=True).click()
+        editor = left.get_by_role("textbox", name="编辑 src/preview.css")
+        editor.fill("/* 本机草稿验证 */")
+        expect(left.get_by_text("草稿已保存在此浏览器")).to_be_visible()
+        toolbar.get_by_role("button", name="预览").click()
+        expect(left.frame_locator("iframe").locator("output")).to_have_text("01")
+        left.reload()
+        toolbar.get_by_role("button", name="代码").click()
+        expect(editor).to_have_text("/* 本机草稿验证 */")
+        right.get_by_role("button", name="返回对话").click()
+        expect(right.get_by_label("共享留言")).to_be_visible()
+
         # 预期值仅由测试端保存，传给模型的图片不携带文件名或文字提示中的答案。
         marker = str(secrets.randbelow(900_000) + 100_000)
         sample = desktop.new_page()

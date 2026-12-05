@@ -1,198 +1,874 @@
-import { useEffect, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
+import {
+  ArrowLeft,
+  ArrowUp,
+  AudioLines,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  CircleCheck,
+  CodeXml,
+  Copy,
+  Ellipsis,
+  ExternalLink,
+  Eye,
+  FolderClosed,
+  FolderOpen,
+  History,
+  House,
+  LayoutGrid,
+  Link2,
+  ListChecks,
+  Menu,
+  Monitor,
+  Moon,
+  PanelLeftClose,
+  Play,
+  Plus,
+  RefreshCw,
+  Smartphone,
+  Sun,
+  Users,
+  X,
+  AtSign,
+} from "lucide-react";
+import {
+  AssetsPanel,
+  CodePanel,
+  HistoryPanel,
+  Overview,
+} from "./WorkspaceViews";
+import { useSharedProject } from "./useSharedProject";
+import {
+  Avatar,
+  Dialog,
+  IconButton,
+  Mark,
+  members,
+  readPreference,
+  writePreference,
+} from "./ui";
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
 import "./style.css";
 
-type Message = { id: number; text: string; created_at: string };
-type Snapshot = { messages: Message[]; cursor: number; preview: string };
-type Runtime = { runtime: string; model: string; key_configured: boolean };
+type View = "preview" | "overview" | "code" | "assets";
+type Popup =
+  | "project"
+  | "tools"
+  | "page"
+  | "compose"
+  | "mentions"
+  | "members"
+  | null;
+const views = [
+  { id: "preview", name: "预览", icon: Eye },
+  { id: "overview", name: "概览", icon: LayoutGrid },
+  { id: "code", name: "代码", icon: CodeXml },
+  { id: "assets", name: "素材", icon: FolderOpen },
+] as const;
 
 function Workbench() {
-  const [items, setItems] = useState<Message[]>([]);
-  const [preview, setPreview] = useState("");
-  const [runtime, setRuntime] = useState<Runtime>();
-  const [sync, setSync] = useState("连接中");
-  const [tab, setTab] = useState<"project" | "preview">("project");
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [attempt, setAttempt] = useState<{ text: string; id: string }>();
-  const [retry, setRetry] = useState(0);
-
-  function receive(message: Message) {
-    setItems((old) =>
-      old.some((x) => x.id === message.id)
-        ? old
-        : [...old, message].sort((a, b) => a.id - b.id).slice(-100),
-    );
-  }
+  const project = useSharedProject();
+  const [view, setView] = useState<View>("preview");
+  const [popup, setPopup] = useState<Popup>(null);
+  const [modal, setModal] = useState<"share" | "publish" | null>(null);
+  const [nav, setNav] = useState(false);
+  const [home, setHome] = useState(false);
+  const [chat, setChat] = useState(true);
+  const [history, setHistory] = useState(false);
+  const [mobileWork, setMobileWork] = useState(false);
+  const [phone, setPhone] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [task, setTask] = useState(true);
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [team, setTeam] = useState(true);
+  const [theme, setTheme] = useState<"dark" | "light">(
+    readPreference("theme") === "light" ? "light" : "dark",
+  );
+  const [width, setWidth] = useState(
+    () => Number(readPreference("chat-width")) || 0,
+  );
+  const [drag, setDrag] = useState(false);
+  const [copyHint, setCopyHint] = useState("");
+  const input = useRef<HTMLTextAreaElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const keepBottom = useRef(true);
+  const form = useRef<HTMLFormElement>(null);
+  const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
 
   useEffect(() => {
-    let alive = true;
-    let events: EventSource | undefined;
-    async function connect() {
-      try {
-        const response = await fetch("/api/project");
-        if (!response.ok) throw Error();
-        const project: Snapshot = await response.json();
-        if (!alive) return;
-        setPreview(project.preview);
-        setItems(project.messages);
-        events = new EventSource("/api/events?after=" + project.cursor);
-        events.onopen = () => setSync("已同步");
-        events.onerror = () => setSync("重新连接中");
-        events.onmessage = (event) => receive(JSON.parse(event.data));
-      } catch {
-        if (alive) setSync("连接失败");
-      }
-    }
-    void connect();
-    void fetch("/api/runtime")
-      .then((r) => (r.ok ? r.json() : undefined))
-      .then((value) => {
-        if (alive) setRuntime(value);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-      events?.close();
+    const dismiss = (e: PointerEvent) => {
+      if (!(e.target as Element).closest("[data-popup]")) setPopup(null);
     };
-  }, [retry]);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (busy || !text) return;
-    // 首次提交可能已落库，重试同一正文时复用请求标识。
-    const current =
-      attempt?.text === text ? attempt : { text, id: crypto.randomUUID() };
-    setAttempt(current);
-    setBusy(true);
-    setError("");
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPopup(null);
+        setNav(false);
+      }
+    };
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("keydown", escape);
+    };
+  }, []);
+  useEffect(() => {
+    if (feed.current && keepBottom.current)
+      feed.current.scrollTop = feed.current.scrollHeight;
+  }, [project.items, home, mobileWork, chat]);
+  function pick(next: View) {
+    setView(next);
+    setHome(false);
+    setMobileWork(true);
+    setPopup(null);
+    setNav(false);
+  }
+  function enterProject() {
+    setHome(false);
+    setNav(false);
+    setChat(true);
+    setMobileWork(false);
+    setPopup(null);
+  }
+  function navigateHome() {
+    setHome(true);
+    setNav(window.matchMedia("(min-width: 1051px)").matches);
+    setPopup(null);
+  }
+  function swapTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    writePreference("theme", next);
+    setPopup(null);
+  }
+  function mention(name: string) {
+    project.setDraft(
+      project.draft.replace(/@[a-zA-Z]*$/, "").replace(/\s+$/, "") +
+        (project.draft && !/^@[a-zA-Z]*$/.test(project.draft) ? " " : "") +
+        "@" +
+        name +
+        " ",
+    );
+    setPopup(null);
+    input.current?.focus();
+  }
+  function openHistory() {
+    setHistory(true);
+    setHome(false);
+    setChat(true);
+    setMobileWork(false);
+    setPopup(null);
+    setNav(false);
+  }
+  function resize(x: number) {
+    const rect = stage.current?.getBoundingClientRect();
+    if (!rect) return;
+    const w = Math.round(
+      Math.max(290, Math.min(x - rect.left, rect.width * 0.6)),
+    );
+    setWidth(w);
+    writePreference("chat-width", String(w));
+  }
+  async function send(e: FormEvent) {
+    if (home && project.draft.trim()) enterProject();
+    keepBottom.current = true;
+    setPopup(null);
+    await project.submit(e);
+  }
+  function share() {
+    setCopyHint("");
+    setModal("share");
+    setPopup(null);
+  }
+  async function copyLink() {
     try {
-      const response = await fetch("/api/messages", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ operation_id: current.id, text }),
-      });
-      if (!response.ok) throw Error();
-      receive(await response.json());
-      setDraft("");
-      setAttempt(undefined);
+      await navigator.clipboard.writeText(location.origin);
+      setCopyHint("已复制");
     } catch {
-      setError("未确认发送结果，请重试。");
-    } finally {
-      setBusy(false);
+      setCopyHint("请选中上方链接复制");
     }
   }
-
-  return (
-    <main className="workbench">
-      <header>
-        <div className="brand">
-          <span className="mark" aria-hidden="true">
-            a
-          </span>
-          Atmos
-        </div>
-        <span className="connection" role="status">
-          <i className={sync === "已同步" ? "online" : ""} />
-          {sync}
-          {sync === "连接失败" && (
-            <button onClick={() => setRetry((n) => n + 1)}>重试</button>
-          )}
-        </span>
-      </header>
-      <div className="page-title">
-        <p className="eyebrow">PROJECT WORKSPACE</p>
-        <h1>共享工作台</h1>
-      </div>
-      <nav aria-label="面板">
-        <button
-          aria-pressed={tab === "project"}
-          onClick={() => setTab("project")}
-        >
-          项目记录
-        </button>
-        <button
-          aria-pressed={tab === "preview"}
-          onClick={() => setTab("preview")}
-        >
-          预览
-        </button>
-      </nav>
-      <div className="panels">
-        <section className={"records " + (tab === "project" ? "selected" : "")}>
-          <h2>项目记录</h2>
-          <div className="feed" aria-live="polite">
-            {items.length ? (
-              items.map((item) => (
-                <article key={item.id}>
-                  <time dateTime={item.created_at}>
-                    {new Date(item.created_at).toLocaleString("zh-CN", {
-                      month: "2-digit",
-                      day: "2-digit",
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
-                  </time>
-                  <p>{item.text}</p>
-                </article>
-              ))
-            ) : (
-              <div className="empty">
-                <h3>还没有项目记录</h3>
-                <p>写下第一条需求，其他设备打开后也能看到。</p>
+  function connection() {
+    return (
+      <span className="connection" role="status">
+        <i data-online={project.sync === "已同步"} />
+        {project.sync}
+        {project.sync === "连接失败" && (
+          <button onClick={project.retryConnection}>重试</button>
+        )}
+      </span>
+    );
+  }
+  function composer() {
+    return (
+      <form className="composer" onSubmit={send} ref={form}>
+        {project.error && (
+          <div role="alert" className="error">
+            {project.error}
+          </div>
+        )}
+        <textarea
+          ref={input}
+          aria-label="共享留言"
+          rows={2}
+          maxLength={2000}
+          value={project.draft}
+          disabled={project.busy}
+          placeholder={
+            team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
+          }
+          onChange={(e) => {
+            project.setDraft(e.target.value);
+            if (/(?:^|\s)@[a-zA-Z]*$/.test(e.target.value))
+              setPopup("mentions");
+            else if (popup === "mentions") setPopup(null);
+          }}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing &&
+              e.nativeEvent.keyCode !== 229
+            ) {
+              e.preventDefault();
+              if (project.draft.trim() && project.preview)
+                form.current?.requestSubmit();
+            }
+          }}
+        />
+        <div className="compose-actions">
+          <div className="anchor" data-popup>
+            <IconButton
+              icon={Plus}
+              label="更多输入选项"
+              className="round"
+              aria-expanded={popup === "compose"}
+              onClick={() => toggle("compose")}
+            />
+            {popup === "compose" && (
+              <div className="popover above">
+                <button
+                  aria-pressed={team}
+                  onClick={() => {
+                    setTeam(!team);
+                    setPopup(null);
+                  }}
+                >
+                  <Users />
+                  团队模式
+                  <span className={"switch " + (team ? "enabled" : "")} />
+                </button>
+                <button onClick={() => setPopup("mentions")}>
+                  <AtSign />
+                  提及成员
+                </button>
+              </div>
+            )}
+            {popup === "mentions" && (
+              <div className="popover above mention-list">
+                {members
+                  .filter(([name]) =>
+                    name
+                      .toLowerCase()
+                      .startsWith(
+                        project.draft
+                          .match(/@([a-zA-Z]*)$/)?.[1]
+                          ?.toLowerCase() || "",
+                      ),
+                  )
+                  .map(([name, role]) => (
+                    <button key={name} onClick={() => mention(name)}>
+                      <Avatar index={members.findIndex((m) => m[0] === name)} />
+                      <b>{name}</b>
+                      <small>{role}</small>
+                    </button>
+                  ))}
               </div>
             )}
           </div>
-          <form onSubmit={submit}>
-            <label htmlFor="note">共享留言</label>
-            <textarea
-              id="note"
-              rows={3}
-              maxLength={2000}
-              disabled={busy}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder="记录需求或想法…"
-            />
-            <div className="actions">
-              <span role="alert">{error}</span>
-              <button disabled={!draft.trim() || busy || !preview}>
-                {busy ? "发送中" : "发送留言"}
+          <span className="spacer" />
+          <span className="voice" title="语音输入尚未接入">
+            <AudioLines size={16} />
+          </span>
+          <button
+            type="submit"
+            title="发送 · Enter"
+            aria-label="发送留言"
+            className="send round"
+            disabled={!project.draft.trim() || project.busy || !project.preview}
+          >
+            <ArrowUp size={18} />
+          </button>
+        </div>
+      </form>
+    );
+  }
+  function sidebar() {
+    return (
+      <aside className="sidebar">
+        <header>
+          <span className="brand">
+            <Mark />
+            Atmos
+          </span>
+          <IconButton
+            icon={PanelLeftClose}
+            label="收起侧边栏"
+            onClick={() => setNav(false)}
+          />
+        </header>
+        <div className="space-name">
+          <span>A</span>共享工作区
+        </div>
+        <button onClick={navigateHome} className={home ? "selected" : ""}>
+          <House />
+          首页
+        </button>
+        <button onClick={enterProject} className={!home ? "selected" : ""}>
+          <FolderClosed />
+          项目
+        </button>
+        <div className="side-section">最近</div>
+        <button onClick={enterProject}>共享工作台</button>
+        <span className="spacer" />
+        <button onClick={swapTheme}>
+          {theme === "dark" ? <Sun /> : <Moon />}切换到
+          {theme === "dark" ? "浅色" : "深色"}外观
+        </button>
+      </aside>
+    );
+  }
+  function projectMenu() {
+    return (
+      <div data-popup className="anchor project-menu">
+        <button
+          className="project-name"
+          onClick={() => toggle("project")}
+          aria-expanded={popup === "project"}
+        >
+          共享工作台
+          <ChevronDown size={13} />
+        </button>
+        {popup === "project" && (
+          <div className="popover">
+            <button onClick={navigateHome}>
+              <House />
+              首页
+            </button>
+            <button onClick={openHistory}>
+              <History />
+              历史记录
+            </button>
+            <button onClick={share}>
+              <Link2 />
+              分享工作台
+            </button>
+            <button onClick={swapTheme}>
+              {theme === "dark" ? <Sun /> : <Moon />}切换外观
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  const layoutStyle = width
+    ? ({ "--chat-width": width + "px" } as CSSProperties)
+    : undefined;
+  return (
+    <main
+      className={
+        "workbench " +
+        theme +
+        (nav ? " nav-visible" : "") +
+        (mobileWork ? " mobile-work" : "") +
+        (drag ? " dragging" : "")
+      }
+      style={layoutStyle}
+    >
+      {nav && (
+        <>
+          <button
+            className="nav-backdrop"
+            aria-label="关闭导航"
+            onClick={() => setNav(false)}
+          />
+          {sidebar()}
+        </>
+      )}
+      {home ? (
+        <section className="home">
+          <header>
+            <button className="brand" onClick={() => setNav(!nav)}>
+              <Mark />
+              Atmos
+            </button>
+            <button className="pill" onClick={enterProject}>
+              打开项目 <ChevronRight size={14} />
+            </button>
+          </header>
+          <div className="home-main">
+            <h1>你想创造什么？</h1>
+            {composer()}
+            <div className="recent-project">
+              <h2>最近项目</h2>
+              <button onClick={enterProject}>
+                <FolderClosed size={18} />
+                共享工作台
+                <ChevronRight size={15} />
               </button>
             </div>
-          </form>
-        </section>
-        <section
-          className={"preview-panel " + (tab === "preview" ? "selected" : "")}
-        >
-          <div className="panel-head">
-            <h2>预览</h2>
-            {preview && (
-              <a href={preview} target="_blank" rel="noreferrer">
-                独立打开 ↗
-              </a>
-            )}
           </div>
-          {preview && (
-            <iframe
-              title="独立应用预览"
-              src={preview}
-              sandbox="allow-scripts"
-              referrerPolicy="no-referrer"
+        </section>
+      ) : (
+        <div className="stage-layout" ref={stage}>
+          <section
+            className={"chat-column " + (!chat ? "chat-collapsed" : "")}
+            aria-label="项目对话"
+          >
+            <header className="chat-bar">
+              <button
+                className="nav-trigger"
+                aria-label="展开侧边栏"
+                onClick={() => setNav(!nav)}
+              >
+                <span className="desktop-mark">
+                  <Mark />
+                </span>
+                <Menu className="mobile-menu" size={18} />
+              </button>
+              {projectMenu()}
+              <IconButton
+                icon={ListChecks}
+                className="task-toggle desktop-only"
+                label={task ? "隐藏任务" : "显示任务"}
+                onClick={() => {
+                  setTask(!task);
+                  setTasksOpen(false);
+                }}
+              />
+              <span className="spacer desktop-only" />
+              <IconButton
+                icon={History}
+                label="历史记录"
+                className="desktop-only"
+                onClick={openHistory}
+              />
+              <IconButton
+                icon={ChevronsLeft}
+                label="关闭聊天框"
+                className="desktop-only"
+                onClick={() => setChat(false)}
+              />
+              <IconButton
+                icon={Play}
+                label="预览"
+                className="mobile-launch"
+                title="打开工作区"
+                onClick={() => pick("preview")}
+              />
+            </header>
+            {history ? (
+              <HistoryPanel close={() => setHistory(false)} />
+            ) : (
+              <>
+                {task && (
+                  <div className="task-wrap">
+                    <div className="task-banner">
+                      <button
+                        aria-expanded={tasksOpen}
+                        onClick={() => setTasksOpen(!tasksOpen)}
+                      >
+                        优化你的网站<span>下一步</span>
+                      </button>
+                      <IconButton
+                        icon={X}
+                        label="关闭任务提示"
+                        onClick={() => setTask(false)}
+                      />
+                    </div>
+                    {tasksOpen && (
+                      <div className="task-list">
+                        <button
+                          onClick={() => {
+                            pick("overview");
+                            setTasksOpen(false);
+                          }}
+                        >
+                          <CircleCheck />
+                          查看应用信息
+                          <ChevronRight />
+                        </button>
+                        <button
+                          onClick={() => {
+                            pick("preview");
+                            setTasksOpen(false);
+                          }}
+                        >
+                          <Monitor />
+                          检查预览
+                          <ChevronRight />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                <div
+                  className="feed"
+                  ref={feed}
+                  aria-live="polite"
+                  onScroll={(e) => {
+                    const n = e.currentTarget;
+                    keepBottom.current =
+                      n.scrollHeight - n.scrollTop - n.clientHeight < 56;
+                  }}
+                >
+                  {project.items.length ? (
+                    project.items.map((item, i) => {
+                      const d = new Date(item.created_at);
+                      const date = d.toLocaleDateString("zh-CN", {
+                        month: "long",
+                        day: "numeric",
+                      });
+                      const newDay =
+                        !i ||
+                        d.toDateString() !==
+                          new Date(
+                            project.items[i - 1].created_at,
+                          ).toDateString();
+                      return (
+                        <article key={item.id}>
+                          {newDay && (
+                            <time className="day" dateTime={item.created_at}>
+                              {date}
+                            </time>
+                          )}
+                          <p
+                            className="bubble"
+                            title={d.toLocaleString("zh-CN")}
+                          >
+                            {item.text}
+                          </p>
+                        </article>
+                      );
+                    })
+                  ) : (
+                    <div className="chat-empty">
+                      <Mark />
+                      <h1>你想构建什么？</h1>
+                    </div>
+                  )}
+                </div>
+                <div className="compose-dock">
+                  <div className="connection-strip">
+                    {connection()}
+                    <button onClick={() => pick("overview")}>项目概览</button>
+                  </div>
+                  {composer()}
+                </div>
+              </>
+            )}
+          </section>
+          {chat && (
+            <div
+              className="splitter"
+              role="separator"
+              tabIndex={0}
+              aria-label="调整对话宽度"
+              aria-orientation="vertical"
+              aria-valuemin={290}
+              aria-valuemax={Math.max(
+                500,
+                Math.round(
+                  (stage.current?.clientWidth ?? window.innerWidth) * 0.6,
+                ),
+              )}
+              aria-valuenow={
+                width ||
+                Math.round(
+                  Math.max(290, Math.min(500, window.innerWidth * 0.326)),
+                )
+              }
+              onPointerDown={(e) => {
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setDrag(true);
+              }}
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId))
+                  resize(e.clientX);
+              }}
+              onLostPointerCapture={() => setDrag(false)}
+              onDoubleClick={() => {
+                setWidth(0);
+                writePreference("chat-width", "0");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                  e.preventDefault();
+                  resize(
+                    e.currentTarget.getBoundingClientRect().left +
+                      (e.key === "ArrowRight" ? 20 : -20),
+                  );
+                }
+              }}
             />
           )}
-          <footer>
-            <span>
-              {runtime
-                ? runtime.runtime + " / " + runtime.model
-                : "正在读取运行时状态"}
-            </span>
-            <span>初始化预览</span>
-          </footer>
-        </section>
-      </div>
+          <section className="workspace" aria-label="工作区">
+            <header className="workspace-bar">
+              {!chat && (
+                <IconButton
+                  icon={ChevronsRight}
+                  label="打开聊天框"
+                  className="desktop-only"
+                  onClick={() => setChat(true)}
+                />
+              )}
+              <IconButton
+                icon={ArrowLeft}
+                label="返回对话"
+                className="mobile-back"
+                onClick={() => {
+                  setMobileWork(false);
+                  setChat(true);
+                }}
+              />
+              <div
+                className="tool-group"
+                role="toolbar"
+                aria-label="工作区工具"
+              >
+                {views.map(({ id, name, icon: Icon }) => (
+                  <button
+                    key={id}
+                    className={"tool " + (view === id ? "active" : "")}
+                    aria-pressed={view === id}
+                    aria-label={name}
+                    title={name}
+                    onClick={() => pick(id)}
+                  >
+                    <Icon size={15} />
+                    {view === id && <span>{name}</span>}
+                  </button>
+                ))}
+                <div className="anchor" data-popup>
+                  <IconButton
+                    icon={Ellipsis}
+                    label="更多工作区工具"
+                    onClick={() => toggle("tools")}
+                  />
+                  {popup === "tools" && (
+                    <div className="popover tools-menu">
+                      <button onClick={openHistory}>
+                        <History />
+                        历史记录
+                      </button>
+                      {view === "preview" && (
+                        <>
+                          <button
+                            onClick={() => {
+                              setReload((n) => n + 1);
+                              setPopup(null);
+                            }}
+                          >
+                            <RefreshCw />
+                            重新加载预览
+                          </button>
+                          {project.preview && (
+                            <a
+                              href={project.preview}
+                              target="_blank"
+                              rel="noreferrer"
+                              onClick={() => setPopup(null)}
+                            >
+                              <ExternalLink />
+                              独立打开预览
+                            </a>
+                          )}
+                        </>
+                      )}
+                      <button onClick={swapTheme}>
+                        {theme === "dark" ? <Sun /> : <Moon />}切换外观
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+              {view === "preview" && (
+                <div className="viewer-tools">
+                  <IconButton
+                    icon={phone ? Smartphone : Monitor}
+                    label={phone ? "显示桌面预览" : "显示移动预览"}
+                    aria-pressed={phone}
+                    onClick={() => setPhone(!phone)}
+                  />
+                  <div className="anchor route-anchor" data-popup>
+                    <button
+                      className="route"
+                      aria-label="选择预览页面"
+                      onClick={() => toggle("page")}
+                    >
+                      <House size={13} />
+                      <span>首页</span>
+                      <ChevronDown size={13} />
+                    </button>
+                    {popup === "page" && (
+                      <div className="popover">
+                        <button
+                          onClick={() => {
+                            setReload((n) => n + 1);
+                            setPopup(null);
+                          }}
+                        >
+                          <House />
+                          首页 <small>/</small>
+                          <Check />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {project.preview && (
+                    <a
+                      className="icon-button"
+                      href={project.preview}
+                      aria-label="在浏览器中打开预览"
+                      title="在浏览器中打开预览"
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={14} />
+                    </a>
+                  )}
+                  <IconButton
+                    icon={RefreshCw}
+                    label="重新加载预览"
+                    onClick={() => setReload((n) => n + 1)}
+                  />
+                </div>
+              )}
+              <div className="project-actions">
+                <div className="anchor" data-popup>
+                  <button
+                    className="member-stack"
+                    aria-label="团队成员"
+                    onClick={() => toggle("members")}
+                  >
+                    {[0, 1, 2, 3].map((i) => (
+                      <Avatar key={i} index={i} />
+                    ))}
+                    <span>···</span>
+                  </button>
+                  {popup === "members" && (
+                    <div className="popover right members">
+                      <strong>团队成员</strong>
+                      {members.map(([name, role], i) => (
+                        <div key={name}>
+                          <Avatar index={i} />
+                          <b>{name}</b>
+                          <small>{role}</small>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button className="pill" onClick={share}>
+                  分享
+                </button>
+                <button
+                  className="pill primary"
+                  onClick={() => setModal("publish")}
+                >
+                  发布
+                </button>
+              </div>
+            </header>
+            <div className="canvas">
+              <div
+                hidden={view !== "preview"}
+                className={"preview-holder " + (phone ? "phone" : "")}
+              >
+                {project.preview ? (
+                  <iframe
+                    key={reload}
+                    title="独立应用预览"
+                    src={project.preview}
+                    sandbox="allow-scripts"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="center-empty">
+                    <Monitor />
+                    <p>
+                      {project.sync === "连接失败"
+                        ? "预览暂不可用"
+                        : "正在准备预览"}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {view === "overview" && (
+                <Overview
+                  preview={project.preview}
+                  model={project.runtime?.model}
+                  showCode={() => pick("code")}
+                  showPreview={() => pick("preview")}
+                />
+              )}
+              {view === "assets" && <AssetsPanel />}
+              {view === "code" && <CodePanel theme={theme} />}
+            </div>
+          </section>
+        </div>
+      )}
+      {modal && (
+        <Dialog
+          title={modal === "share" ? "分享工作台" : "发布作品"}
+          close={() => setModal(null)}
+        >
+          {modal === "share" ? (
+            <>
+              <p>任何打开链接的人都可以进入这个共享项目。</p>
+              <label className="share-url">
+                <Link2 size={16} />
+                <input
+                  aria-label="工作台链接"
+                  readOnly
+                  value={location.origin}
+                  onFocus={(e) => e.target.select()}
+                />
+              </label>
+              <button className="pill primary" onClick={copyLink}>
+                <Copy size={15} />
+                {copyHint || "复制链接"}
+              </button>
+            </>
+          ) : (
+            <>
+              <p>作品发布尚未接入。你可以先在工作区预览当前应用。</p>
+              <button
+                className="pill primary"
+                onClick={() => {
+                  setModal(null);
+                  pick("preview");
+                }}
+              >
+                查看预览
+              </button>
+            </>
+          )}
+        </Dialog>
+      )}
     </main>
   );
 }
