@@ -2,6 +2,11 @@
     # 只压缩构建产物中的脚本和样式，API 和 SSE 保持原来的传输方式。
     @bundles path /assets/*.js /assets/*.css
     encode @bundles zstd gzip
+    @fingerprinted {
+        path /assets/*
+        file
+    }
+    header @fingerprinted Cache-Control "public, max-age=31536000, immutable"
 }
 
 {$WORKBENCH_SITE:http://:80} {
@@ -19,10 +24,10 @@
     }
     handle {
         try_files {path} /index.html
-        # 只对可信的工作台入口注入预览地址，并压缩内联的首屏样式和标记。
+        # 首页不含会话数据，短时间复访可直接使用本机副本。历史仍通过 API 每次获取。
         @shell path / /index.html
+        header @shell Cache-Control "private, max-age=30, must-revalidate"
         encode @shell zstd gzip
-        templates @shell
         file_server
     }
 }

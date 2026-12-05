@@ -879,6 +879,7 @@ a svg,
 .preview-cover {
   position: absolute; inset: 0; background: var(--surface); overflow: hidden;
 }
+.preview-stage iframe[data-ready="true"] ~ .preview-cover { display: none; }
 .preview-skeleton { max-width: 1040px; margin: auto; padding: clamp(16px, 4%, 48px); }
 .preview-skeleton header { display: flex; align-items: center; justify-content: space-between; }
 .preview-skeleton header i { width: 18%; height: 17px; }

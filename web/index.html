@@ -7,7 +7,7 @@
       content="width=device-width,initial-scale=1,viewport-fit=cover"
     />
     <meta name="theme-color" content="#232323" />
-    <meta name="preview-origin" content='{{env "PREVIEW_ORIGIN"}}' />
+    <meta name="preview-origin" content="__ATMOS_PREVIEW_ORIGIN__" />
     <link rel="preload" as="fetch" href="/api/project" crossorigin="anonymous" />
     <script>
       const previewOrigin = document.querySelector('meta[name="preview-origin"]').content;
@@ -23,6 +23,21 @@
   <body>
     <div id="root"></div>
     <script>
+      // 桌面预览与主脚本并行下载。React 接管时沿用这一个 iframe 及其交互状态。
+      const earlyFrame = document.querySelector(".preview-stage iframe");
+      if (earlyFrame && /^https?:\/\//.test(previewOrigin) && matchMedia("(min-width: 741px)").matches) {
+        function earlyReady(event) {
+          if (event.origin !== "null" || event.source !== earlyFrame.contentWindow ||
+              event.data !== "atmos:preview-ready") return;
+          earlyFrame.dataset.ready = "true";
+          earlyFrame.tabIndex = 0;
+          earlyFrame.removeAttribute("aria-hidden");
+          removeEventListener("message", earlyReady);
+        }
+        addEventListener("message", earlyReady);
+        addEventListener("atmos:preview-attached", () => removeEventListener("message", earlyReady), {once: true});
+        earlyFrame.src = previewOrigin;
+      }
       // 在首次绘制前还原主题和分栏，保持浏览器接管前后的布局一致。
       try {
         const shell = document.querySelector(".workbench");

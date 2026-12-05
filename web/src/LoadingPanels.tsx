@@ -37,6 +37,11 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
       }
     };
     window.addEventListener("message", receive);
+    if (frame.current?.dataset.ready === "true") {
+      clearTimeout(slow);
+      setState("ready");
+    }
+    window.dispatchEvent(new Event("atmos:preview-attached"));
     frame.current?.contentWindow?.postMessage("atmos:check-preview", "*");
     return () => {
       clearTimeout(slow);
@@ -46,10 +51,11 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
 
   return (
     <div className="preview-stage" aria-busy={state === "pending"}>
-      {url && <iframe ref={frame} title="独立应用预览" src={url} sandbox="allow-scripts"
+      <iframe ref={frame} title="独立应用预览" src={url || undefined} sandbox="allow-scripts"
         referrerPolicy="no-referrer" tabIndex={state === "ready" ? 0 : -1}
         aria-hidden={state !== "ready"}
-        onLoad={() => frame.current?.contentWindow?.postMessage("atmos:check-preview", "*")} />}
+        suppressHydrationWarning
+        onLoad={() => frame.current?.contentWindow?.postMessage("atmos:check-preview", "*")} />
       {state === "pending" && <PreviewSkeleton />}
       {state === "slow" && <div className="preview-cover panel-retry">
         <p>预览响应较慢</p><button className="pill" onClick={onRetry}>重新加载预览</button>

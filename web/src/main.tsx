@@ -89,6 +89,8 @@ export function Workbench() {
   const [chat, setChat] = useState(true);
   const [history, setHistory] = useState(false);
   const [mobileWork, setMobileWork] = useState(false);
+  const [earlyPreview] = useState(() => import.meta.env.SSR ? "" :
+    document.querySelector(".preview-stage iframe")?.getAttribute("src") || "");
   const [previewOpened, setPreviewOpened] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(1024);
   const [phone, setPhone] = useState(false);
@@ -401,7 +403,7 @@ export function Workbench() {
   const layoutStyle = width
     ? ({ "--chat-width": width + "px" } as CSSProperties)
     : undefined;
-  const previewUrl = previewOpened ? project.preview : "";
+  const previewUrl = (previewOpened ? project.preview : "") || earlyPreview;
   return (
     <main
       className={
