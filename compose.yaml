@@ -1,3 +1,4 @@
+# 已有 SQLite、会话和证书卷按此项目名寻址。CI 在临时环境中单独设置项目名。
 name: atmos-demo
 services:
   gateway:

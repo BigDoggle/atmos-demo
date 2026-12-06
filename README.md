@@ -1,4 +1,4 @@
-# atomsdemo
+# Atoms Demo
 
 一个模仿 Atoms 工作台的多 Agent 网站开发 Demo。用自然语言描述你的想法，Agent 团队就能协作构建网站，你可以实时预览、继续修改，并一键发布到自己的子域名。
 
@@ -35,8 +35,8 @@
 本地运行完整工作台需要 Docker 和 Compose V2。先克隆仓库。
 
 ```sh
-git clone https://github.com/BigDoggle/atmos-demo.git
-cd atmos-demo
+git clone https://github.com/BigDoggle/atoms-demo.git
+cd atoms-demo
 ```
 
 将 `.env.example` 复制为 `.env`，填入 `DEEPSEEK_API_KEY` 以启用 Agent。首次启动时运行以下命令。
@@ -49,6 +49,6 @@ docker compose up -d --build
 
 ## 深入阅读
 
-- [工作台设计](https://github.com/BigDoggle/atmos-demo/blob/main/docs/工作台设计.md) · 交互流程、Agent 协作和版本管理
-- [Agent 运行配置](https://github.com/BigDoggle/atmos-demo/blob/main/docs/Agent运行配置.md) · 角色提示词、记忆、工具权限和模型配置
-- [CI/CD 工作流](https://github.com/BigDoggle/atmos-demo/actions/workflows/delivery.yml) · 构建、测试和生产部署记录
+- [工作台设计](https://github.com/BigDoggle/atoms-demo/blob/main/docs/工作台设计.md) · 交互流程、Agent 协作和版本管理
+- [Agent 运行配置](https://github.com/BigDoggle/atoms-demo/blob/main/docs/Agent运行配置.md) · 角色提示词、记忆、工具权限和模型配置
+- [CI/CD 工作流](https://github.com/BigDoggle/atoms-demo/actions/workflows/delivery.yml) · 构建、测试和生产部署记录

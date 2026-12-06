@@ -25,6 +25,7 @@ jobs:
       agent: ${{ steps.push.outputs.agent }}
     env:
       DEPLOY_REVISION: ${{ github.sha }}
+      COMPOSE_PROJECT_NAME: atoms-demo
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -69,7 +70,7 @@ jobs:
           for service in gateway api agent; do
             repository="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
             image="$repository:$GITHUB_SHA"
-            docker tag "atmos-demo-$service" "$image"
+            docker tag "$COMPOSE_PROJECT_NAME-$service" "$image"
             docker push "$image"
             digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" |
               awk -F@ -v repo="$repository" '$1 == repo {print $2; exit}')

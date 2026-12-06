@@ -81,7 +81,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Atmos Workbench", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="Atoms Workbench", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(projects.ProjectScope, exists=project_exists)
 
 

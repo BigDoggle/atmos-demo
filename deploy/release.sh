@@ -153,7 +153,7 @@ unset registry_token
 candidate=$(make_release "$sha")
 for i in "${!services[@]}"; do
     service=${services[$i]}
-    image="ghcr.io/bigdoggle/atmos-demo-$service@${digests[$i]}"
+    image="ghcr.io/bigdoggle/atoms-demo-$service@${digests[$i]}"
     docker pull "$image" >/dev/null
     record_image "$candidate" "$service" "$image"
 done

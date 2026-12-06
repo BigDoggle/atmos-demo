@@ -639,7 +639,7 @@ export function Workbench() {
         <header>
           <span className="brand">
             <Mark />
-            Atmos
+            Atoms
           </span>
           <IconButton
             icon={PanelLeftClose}
@@ -731,9 +731,9 @@ export function Workbench() {
           <header>
             <button className="brand" aria-controls="project-navigation" aria-expanded={nav} onClick={() => setNav(!nav)}>
               <Mark />
-              Atmos
+              Atoms
             </button>
-            <a className="pill repo-link" href="https://github.com/BigDoggle/atmos-demo"
+            <a className="pill repo-link" href="https://github.com/BigDoggle/atoms-demo"
               target="_blank" rel="noopener noreferrer">
               GitHub <ExternalLink size={14} aria-hidden="true"/>
             </a>

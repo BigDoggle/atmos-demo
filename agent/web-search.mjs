@@ -22,7 +22,7 @@ export function searchResults(reply) {
 }
 
 export async function searchWeb(query, signal) {
-  const client = new McpClient({ name: "atmos-workbench", version: "1.0", connectTimeoutMs: 8000, requestTimeoutMs: 20000 });
+  const client = new McpClient({ name: "atoms-workbench", version: "1.0", connectTimeoutMs: 8000, requestTimeoutMs: 20000 });
   const transport = new StreamableHttpTransport({
     url: "https://mcp.exa.ai/mcp?tools=web_search_exa",
     headers: process.env.EXA_API_KEY ? { "x-api-key": process.env.EXA_API_KEY } : {},

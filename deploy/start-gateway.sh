@@ -32,7 +32,7 @@ CADDY
 fi
 awk '
 BEGIN {
-    marker = "__ATMOS_PREVIEW_ORIGIN__"
+    marker = "__ATOMS_PREVIEW_ORIGIN__"
     origin = ENVIRON["PREVIEW_ORIGIN"]
     gsub(/&/, "\\&amp;", origin)
     gsub(/"/, "\\&quot;", origin)

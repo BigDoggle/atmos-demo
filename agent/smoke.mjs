@@ -11,7 +11,7 @@ import {
 
 if (!process.env.DEEPSEEK_API_KEY)
   throw new Error("请在运行时配置 DEEPSEEK_API_KEY");
-const dir = await mkdtemp(join(tmpdir(), "atmos-probe-"));
+const dir = await mkdtemp(join(tmpdir(), "atoms-probe-"));
 const token = randomBytes(6).toString("hex");
 const runtime = await ModelRuntime.create();
 const model = runtime.getModel("deepseek", "deepseek-flash");

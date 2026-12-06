@@ -33,6 +33,7 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
     // 固定示例使用不透明来源，生成作品使用自己的预览来源；均只接收本次 iframe 的信号。
     const slow = window.setTimeout(() => setState("slow"), 20000);
     const receive = (event: MessageEvent) => {
+      // 已发布的历史版本也使用此消息，品牌更名后继续兼容。
       if (event.origin === (workOrigin || "null") && event.source === frame.current?.contentWindow &&
           event.data === "atmos:preview-ready") {
         clearTimeout(slow);

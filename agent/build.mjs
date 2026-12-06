@@ -44,7 +44,7 @@ export async function compile(files) {
   const sources = { ...files, "src/:entry.tsx": entry };
   const result = await build({
     bundle: true,
-    entryPoints: ["atmos:entry"],
+    entryPoints: ["atoms:entry"],
     outfile: "app.js",
     write: false,
     platform: "browser",
@@ -57,7 +57,7 @@ export async function compile(files) {
       {
         name: "project-source",
         setup(builder) {
-          builder.onResolve({ filter: /^atmos:entry$/ }, (args) =>
+          builder.onResolve({ filter: /^atoms:entry$/ }, (args) =>
             args.kind === "entry-point"
               ? { path: "src/:entry.tsx", namespace: "project" }
               : undefined,
@@ -105,7 +105,7 @@ export async function compile(files) {
   });
   // Vite 只接收已解析完的作品模块和固定的框架依赖，不读取作品配置或 .env。
   const module = result.outputFiles.find((f) => f.path.endsWith(".js")).text;
-  const virtualEntry = "\0atmos-entry";
+  const virtualEntry = "\0atoms-entry";
   const bundle = await viteBuild({
     configFile: false,
     envFile: false,
@@ -113,7 +113,7 @@ export async function compile(files) {
     logLevel: "silent",
     plugins: [
       {
-        name: "atmos-entry",
+        name: "atoms-entry",
         resolveId: (id) => (id === "virtual:work" ? virtualEntry : null),
         load: (id) => (id === virtualEntry ? module : null),
       },
@@ -122,7 +122,7 @@ export async function compile(files) {
     build: {
       write: false,
       rolldownOptions: { input: "virtual:work" },
-      lib: { entry: "virtual:work", name: "AtmosWork", formats: ["iife"] },
+      lib: { entry: "virtual:work", name: "AtomsWork", formats: ["iife"] },
     },
   });
   const output = (Array.isArray(bundle) ? bundle[0] : bundle).output;
