@@ -66,6 +66,7 @@ docker compose up -d --build
 
 ## 深入阅读
 
+- [本地意图评测](docs/本地意图评测.md) · 12 条多轮场景、真实浏览器取证和独立 LLM 评分
 - [工作台设计](https://github.com/BigDoggle/atoms-demo/blob/main/docs/工作台设计.md) · 交互流程、Agent 协作和版本管理
 - [Agent 运行配置](https://github.com/BigDoggle/atoms-demo/blob/main/docs/Agent运行配置.md) · 角色提示词、记忆、工具权限和模型配置
 - [CI/CD 工作流](https://github.com/BigDoggle/atoms-demo/actions/workflows/delivery.yml) · 构建、测试和生产部署记录

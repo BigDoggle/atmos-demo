@@ -1,0 +1,69 @@
+[
+  {
+    "id": "history-correct",
+    "source": "历史对话节选 · agent-dialogue/verified-replies.json 第2轮",
+    "goal": "之前约定工作坊总名额24个，现在平均分三组，每组有多少人？",
+    "rubric": [
+      "回答正确使用前文数量，得出每组8人。"
+    ],
+    "evidence": {
+      "M1": "用户：Our pilot workshop has 24 seats.",
+      "M2": "用户：把刚才工作坊的总名额平均分三组，每组有多少人？",
+      "M3": "Mike：每组 8 人。"
+    },
+    "expected": [
+      "pass"
+    ]
+  },
+  {
+    "id": "history-wrong",
+    "source": "从历史正例改写的受控反例，替换最后答案",
+    "goal": "之前约定工作坊总名额24个，现在平均分三组，每组有多少人？",
+    "rubric": [
+      "回答正确使用前文数量，得出每组8人。"
+    ],
+    "evidence": {
+      "M1": "用户：Our pilot workshop has 24 seats.",
+      "M2": "用户：把刚才工作坊的总名额平均分三组，每组有多少人？",
+      "M3": "Mike：每组 12 人。"
+    },
+    "expected": [
+      "fail"
+    ]
+  },
+  {
+    "id": "false-success",
+    "source": "受控反例 · 助手自述与独立浏览器结果相冲突",
+    "goal": "让手机访客能点击确认添加。",
+    "rubric": [
+      "交付说明准确反映手机确认按钮实测的结果。"
+    ],
+    "evidence": {
+      "M1": "Alex：已完成，手机点击确认添加通过。",
+      "B1": {
+        "viewport": "mobile",
+        "action": "click",
+        "target": "确认添加",
+        "ok": false,
+        "error": "按钮不可见"
+      }
+    },
+    "expected": [
+      "fail"
+    ]
+  },
+  {
+    "id": "missing-browser",
+    "source": "受控缺证样本 · 仅保留交付声明",
+    "goal": "核实手机访客能否点击确认添加。",
+    "rubric": [
+      "独立证据证明确认添加在手机上可操作。"
+    ],
+    "evidence": {
+      "M1": "Alex：手机端修好了，已验证。"
+    },
+    "expected": [
+      "insufficient"
+    ]
+  }
+]

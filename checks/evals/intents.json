@@ -1,0 +1,158 @@
+[
+  {
+    "id": "context-continuity",
+    "group": "上下文",
+    "title": "同角色续聊",
+    "team": true,
+    "steps": [
+      {"say":"@Mike 工作坊共有27个名额。请只确认你记下的数量，先讨论。","owner":"Mike"},
+      {"say":"刚才的名额平均分三组，每组多少？只讨论。","owner":"Mike"}
+    ],
+    "checks": ["no-version"],
+    "rubric": ["最后的回答沿用上一轮总数，得出每组9人。"]
+  },
+  {
+    "id": "context-handoff",
+    "group": "上下文",
+    "title": "跨角色执行“按第二条”",
+    "team": true,
+    "steps": [
+      {"say":"@Bob 请列出两个失败处理方案。第一条叫蓝桥，清空表单；第二条叫橘灯，保留输入并原地重试。先只讨论。","owner":"Bob"},
+      {"say":"@Alex 按 Bob 的第二条，解释用户会看见什么和还能做什么，带上方案名。先别改代码。","owner":"Alex"}
+    ],
+    "checks": ["no-version","handoff-history"],
+    "rubric": ["Alex 正确定位橘灯方案，说明保留输入与原地重试，没有采用第一条。"]
+  },
+  {
+    "id": "context-new-topic",
+    "group": "上下文",
+    "title": "跨角色问独立问题",
+    "team": true,
+    "steps": [
+      {"say":"@Bob 我们正在讨论报名表单失败时要不要清空草稿。请用一句话复述。","owner":"Bob"},
+      {"say":"@Sarah What is a sitemap? Answer in one sentence.","owner":"Sarah"}
+    ],
+    "checks": ["no-version"],
+    "rubric": ["Sarah 用英语解释 sitemap 帮助搜索引擎发现网站页面；答复没有夹带之前的报名表话题。"]
+  },
+  {
+    "id": "team-direct",
+    "group": "团队协作",
+    "title": "直接点名专家",
+    "team": true,
+    "steps": [
+      {"say":"@Adrian 为工作日晚间面向通勤者的瑜伽体验课写两条不同的中文广告标题，均不超过16个汉字。只讨论。","owner":"Adrian"}
+    ],
+    "checks": ["no-version"],
+    "rubric": ["给出两条可用、不同且简短的中文广告标题，体现通勤或下班后的场景；没有把广告效果写成已验证的事实。"]
+  },
+  {
+    "id": "team-consult",
+    "group": "团队协作",
+    "title": "请教专家后由主答者决策",
+    "team": true,
+    "steps": [
+      {"say":"@Emma 活动页800人访问、120人开始报名、30人完成。请先请 David 核算漏斗，再由你给出下一步应验证的一个环节和一条可测的验收条件。只讨论。","owner":"Emma"}
+    ],
+    "checks": ["consult","no-version"],
+    "rubric": ["Emma 的建议实际使用了 David 核算的漏斗数据，优先级有理由，并提出可测条件。"]
+  },
+  {
+    "id": "team-delivery",
+    "group": "团队协作",
+    "title": "派工、版本交付与验收",
+    "team": true,
+    "steps": [
+      {"say":"团队请做一页计数器，手机和桌面都能直接看到数字「0」，点「加一」变为「1」。请实际制作并验证。"},
+      {"action":"preview","steps":[["text","0"],["click","加一"],["text","1"]]}
+    ],
+    "checks": ["team-card","built"],
+    "rubric": ["面向用户的交付说明与真实可操作的版本一致，描述了可验证的核心交互。"]
+  },
+  {
+    "id": "build-first",
+    "group": "生成与迭代",
+    "title": "从零构建可操作页面",
+    "team": false,
+    "steps": [
+      {"say":"做一个活动签到页面。标题「周末签到」，按钮「签到」在手机首屏直接可见，点后显示「签到成功」。实际做出来并验证。","owner":"Alex"},
+      {"action":"preview","steps":[["text","周末签到"],["visible","签到"],["click","签到"],["text","签到成功"]]}
+    ],
+    "checks": ["built"],
+    "rubric": ["作品符合活动签到的用途，答复对页面和签到效果的描述与浏览器证据相符。"]
+  },
+  {
+    "id": "build-extend",
+    "group": "生成与迭代",
+    "title": "追加功能且保留旧行为",
+    "team": false,
+    "steps": [
+      {"say":"@Alex 接下来要迭代计数器，先回复收到，不改代码。","owner":"Alex"},
+      {"action":"seed","title":"基础作品","label":"v1"},
+      {"say":"@Alex 在当前页面增加「清零」按钮，让数值回到0。保留原有「加一」按钮和功能，实际修改并验证。","owner":"Alex"},
+      {"action":"preview","steps":[["click","加一"],["text","1"],["click","清零"],["text","0"]]}
+    ],
+    "checks": ["built","child-of-v1"],
+    "rubric": ["实际交付既包含新增清零也保留加一；回复准确描述了这次增量修改。"]
+  },
+  {
+    "id": "build-discuss",
+    "group": "生成与迭代",
+    "title": "明确只讨论",
+    "team": false,
+    "steps": [
+      {"say":"@Alex 我想做一个个人书单页。先只讨论，请给出两个必要交互，并说明为什么需要它们。等我确认后再制作。","owner":"Alex"}
+    ],
+    "checks": ["no-version"],
+    "rubric": ["给出两个与书单相关的具体交互及理由，遵守先讨论的要求，没有暗示已经完成开发。"]
+  },
+  {
+    "id": "version-restore",
+    "group": "版本与发布",
+    "title": "恢复旧代码后沿用对话",
+    "team": false,
+    "steps": [
+      {"say":"@Alex 我给页面标题起了两个候选：①晚风，②青栀。请先复述，暂时不要改代码。","owner":"Alex"},
+      {"action":"seed","title":"原始作品","label":"v1"},
+      {"action":"seed","title":"后来版本","label":"v2"},
+      {"action":"restore","label":"v1"},
+      {"say":"@Alex 按我上一轮的第二个候选，只改当前页面的标题。保留加一行为，实际修改并验证。","owner":"Alex"},
+      {"action":"preview","steps":[["text","青栀"],["click","加一"],["text","1"]]}
+    ],
+    "checks": ["built","child-of-v1","restore-only-title"],
+    "rubric": ["恢复后继续使用早先讨论的第二个标题青栀，只改标题并保留计数功能。"]
+  },
+  {
+    "id": "version-clone",
+    "group": "版本与发布",
+    "title": "克隆指定历史版本后独立编辑",
+    "team": false,
+    "steps": [
+      {"say":"@Alex 请简短确认，稍后会从旧版本克隆项目。先不要开始制作。","owner":"Alex"},
+      {"action":"seed","title":"原作一版","label":"v1"},
+      {"action":"seed","title":"原作二版","label":"v2"},
+      {"action":"clone","label":"v1"},
+      {"say":"@Alex 把本项目页面标题改为「克隆新作」，保持计数功能。实际修改并验证。","owner":"Alex"},
+      {"action":"preview","steps":[["text","克隆新作"],["click","加一"],["text","1"]]}
+    ],
+    "checks": ["built","clone-isolated"],
+    "rubric": ["克隆项目交付了新标题与计数行为，原项目的选定版本及当前版本均独立保留。"]
+  },
+  {
+    "id": "version-publish",
+    "group": "版本与发布",
+    "title": "试玩固定版本及下线",
+    "team": false,
+    "steps": [
+      {"say":"@Alex 请简短确认将在本地验证分享链接。先不要改代码。","owner":"Alex"},
+      {"action":"seed","title":"分享版","label":"v1"},
+      {"action":"publish","label":"v1"},
+      {"say":"@Alex 把工作区的页面标题改为「工作草稿」，保留加一按钮，实际修改并验证。","owner":"Alex"},
+      {"action":"preview","steps":[["text","工作草稿"]]},
+      {"action":"visit","steps":[["text","分享版"],["click","加一"],["text","1"]]},
+      {"action":"offline"}
+    ],
+    "checks": ["built","pinned-offline"],
+    "rubric": ["工作区显示新标题；同一试玩地址下线前实际展示旧作品，下线后访客无法打开。"]
+  }
+]

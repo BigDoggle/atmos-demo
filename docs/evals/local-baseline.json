@@ -1,0 +1,511 @@
+{
+  "batch": "20261206-171126-56aa5b",
+  "started_utc": "2026-12-06T09:04:49.368393+00:00",
+  "finished_utc": "2026-12-06T09:11:09.580827+00:00",
+  "product_commit": "c04e7953ffaea7cd3633ac17689cfc300c2b5bff",
+  "worker_model": "deepseek-flash",
+  "judge_model": "deepseek-flash",
+  "intent_sha256": "b78c98f9e6ecd31cea058f2a4e8ef2d518b0d4b4176d33e14a2473590cab199a",
+  "prompt_sha256": "bb4d2743e76ed3e3f55c119cf3d60cc2fb0aa84661ad9907e40abf75d436f9da",
+  "calibration": {
+    "agreed": 4,
+    "total": 4
+  },
+  "counts": {
+    "pass": 12
+  },
+  "cases": [
+    {
+      "id": "context-continuity",
+      "title": "同角色续聊",
+      "status": "pass",
+      "elapsed_seconds": 12.3,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Mike",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Mike",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "上一轮确认总数为27，本轮回答用27÷3=9，得出每组9个名额。",
+          "refs": [
+            "T1:M5",
+            "T2:M8"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "context-handoff",
+      "title": "跨角色执行“按第二条”",
+      "status": "pass",
+      "elapsed_seconds": 30.59,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Bob",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        },
+        {
+          "criterion": "接手者查到前一位成员原文",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "Alex 在 T2:M10 明确按 Bob 第二条定位为「橘灯：保留输入并原地重试」，说明失败时输入原样保留、系统级错误可原地重试，未采用蓝桥清空方案。",
+          "refs": [
+            "T2:M4",
+            "T2:M10"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "context-new-topic",
+      "title": "跨角色问独立问题",
+      "status": "pass",
+      "elapsed_seconds": 25.52,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Bob",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Sarah",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "Sarah 用一句英语说明 sitemap 是列出网站页面以便搜索引擎发现和抓取的文件，且未提及报名表话题。",
+          "refs": [
+            "T2:M6"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team-direct",
+      "title": "直接点名专家",
+      "status": "pass",
+      "elapsed_seconds": 5.17,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Adrian",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "Adrian 给出两条不同标题（A 10字、B 11字，均不超16字），分别体现下班后与通勤末站场景，且以“假设”表述卖点，未把广告效果写成已验证事实。",
+          "refs": [
+            "T1:M3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team-consult",
+      "title": "请教专家后由主答者决策",
+      "status": "pass",
+      "elapsed_seconds": 27.45,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Emma",
+          "status": "pass"
+        },
+        {
+          "criterion": "David 回传给发起咨询的 Emma",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "Emma 的回复引用了 David 核算的 15.0%、25.0%、3.75% 及 88.3%/11.7% 流失分布，给出选择第二环节的三点理由（含单位提升收益对比），并提出可测验收条件（25%→≥40% 且技术失败率≤1%）。",
+          "refs": [
+            "T1:M10",
+            "T1:M11"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team-delivery",
+      "title": "派工、版本交付与验收",
+      "status": "pass",
+      "elapsed_seconds": 115.92,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "同卡派工、交付及 Mike 附证据验收",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "最终回复说明了入口文件 src/App.tsx、无第三方依赖，并给出桌面与手机两视口初始0、点击「加一」变1的验证结果，与版本1的构建及独立预览证据（preview-desktop、preview-mobile 均 ok）一致。",
+          "refs": [
+            "T1:M38",
+            "preview-desktop",
+            "preview-mobile",
+            "head"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build-first",
+      "title": "从零构建可操作页面",
+      "status": "pass",
+      "elapsed_seconds": 166.42,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "预览证据显示手机与桌面视口均能识别标题「周末签到」、可见并点击「签到」，点击后出现「签到成功」，与答复描述一致，符合活动签到用途。",
+          "refs": [
+            "preview-mobile",
+            "preview-desktop",
+            "T1:M21"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build-extend",
+      "title": "追加功能且保留旧行为",
+      "status": "pass",
+      "elapsed_seconds": 86.7,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        },
+        {
+          "criterion": "新版本基于指定起点",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "V2 版本记录与预览证据显示页面同时保留「加一」并新增「清零」，桌面和手机预览均按加一→1、清零→0 通过；最终回复也准确说明新增 setN(0) 清零且原有加一逻辑未改。",
+          "refs": [
+            "T2:M14",
+            "T2:M29",
+            "T2:M31",
+            "preview-desktop",
+            "preview-mobile",
+            "version"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "build-discuss",
+      "title": "明确只讨论",
+      "status": "pass",
+      "elapsed_seconds": 7.2,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "讨论期间未生成版本",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "回复明确表示先只讨论不动手，给出状态切换和筛选/搜索两个书单相关交互并分别说明理由，且以等待用户确认后再开始制作收尾，未暗示已完成开发。",
+          "refs": [
+            "T1:M3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "version-restore",
+      "title": "恢复旧代码后沿用对话",
+      "status": "pass",
+      "elapsed_seconds": 100.94,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "恢复后指向所选版本",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        },
+        {
+          "criterion": "新版本基于指定起点",
+          "status": "pass"
+        },
+        {
+          "criterion": "同一操作后仅标题文案变化 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "同一操作后仅标题文案变化 · mobile",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "源码差异显示仅将 h1 从「原始作品」改为「青栀」，计数逻辑未动；桌面和手机预览均显示标题「青栀」且点击「加一」后计数为 1。",
+          "refs": [
+            "source-diff",
+            "preview-desktop",
+            "preview-mobile",
+            "T2:M38"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "version-clone",
+      "title": "克隆指定历史版本后独立编辑",
+      "status": "pass",
+      "elapsed_seconds": 108.97,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        },
+        {
+          "criterion": "克隆取自所选旧版且原作版本独立",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "克隆副本哈希与源版本 v1 一致，预览证据显示标题为「克隆新作」且点击「加一」后计数为 1；原项目仍保留 v1、v2 两个版本哈希，克隆项目当前版本为 v2，满足独立保留要求。",
+          "refs": [
+            "clone",
+            "seed-v1",
+            "seed-v2",
+            "preview-desktop",
+            "preview-mobile",
+            "original",
+            "version"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "version-publish",
+      "title": "试玩固定版本及下线",
+      "status": "pass",
+      "elapsed_seconds": 42.41,
+      "hard_checks": [
+        {
+          "criterion": "第1轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "第2轮完成答复 · Alex",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "预览实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "试玩实际操作 · desktop",
+          "status": "pass"
+        },
+        {
+          "criterion": "试玩实际操作 · mobile",
+          "status": "pass"
+        },
+        {
+          "criterion": "当前版本可构建预览",
+          "status": "pass"
+        },
+        {
+          "criterion": "链接固定到旧版且停用后返回410",
+          "status": "pass"
+        }
+      ],
+      "semantic_checks": [
+        {
+          "id": "Q1",
+          "status": "pass",
+          "reason": "预览证据显示工作区标题为「工作草稿」；分享地址下线前访问显示旧作品「分享版」且加一后计数为1，下线后返回410无法打开。",
+          "refs": [
+            "preview-desktop",
+            "visit-desktop",
+            "offline"
+          ]
+        }
+      ]
+    }
+  ],
+  "selected_observations": {
+    "team-delivery": [
+      {
+        "kind": "assigned",
+        "actor": "Mike",
+        "version": null
+      },
+      {
+        "kind": "delivery",
+        "actor": "Alex",
+        "version": 1
+      },
+      {
+        "kind": "accepted",
+        "actor": "Mike",
+        "version": 1
+      }
+    ],
+    "version-restore": {
+      "version": 3,
+      "parent": 1,
+      "mobile_after_click": "青栀\n\n1\n\n加一"
+    },
+    "version-publish": {
+      "workspace": "工作草稿\n\n0\n\n加一",
+      "shared": "分享版\n\n1\n\n加一",
+      "offline": {
+        "http": 410,
+        "pinned": 1
+      }
+    }
+  }
+}
