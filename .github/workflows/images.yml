@@ -48,6 +48,7 @@ jobs:
           docker compose exec -T api python - < checks/lifecycle_contract.py
           docker compose exec -T api python - < checks/version_contract.py
           docker compose exec -T api python - < checks/clone_contract.py
+          docker compose exec -T api python - < checks/publication_contract.py
           docker compose exec -T agent node --input-type=module < checks/preview_sandbox.mjs
           docker compose exec -T agent node --input-type=module < checks/search_tools.mjs
           docker compose restart api

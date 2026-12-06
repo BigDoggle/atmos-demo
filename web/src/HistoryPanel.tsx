@@ -29,7 +29,7 @@ export function useVersionList(revision:number, enabled:boolean) {
   return {rows,state,retry:()=>{setState("loading");setRetry(i=>i+1);}};
 }
 
-function Thumbnail({row}:{row:VersionRow}) {
+export function Thumbnail({row}:{row:VersionRow}) {
   const [failed,setFailed] = useState(false);
   const [visible,setVisible] = useState(false);
   const holder = useRef<HTMLSpanElement>(null);

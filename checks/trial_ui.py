@@ -29,13 +29,20 @@ def run(args):
             expect(page.locator(".feed")).to_have_attribute("data-sync", "已同步", timeout=30000)
             if page == pages[1]:
                 page.get_by_role("button", name="预览", exact=True).click()
-            page.get_by_role("button", name="发布", exact=True).click()
+            page.get_by_role("button", name="概览", exact=True).click()
         desk, phone = pages
+        existing = request.get(origin + "/api/shares").json()["links"]
+        desk.get_by_role("button", name="更新" if existing else "发布", exact=True).click()
+        if existing:
+            desk.get_by_role("button", name=f"管理 {len(existing)} 个域名").click()
+            desk.get_by_role("button", name="添加域名").click()
         desk.get_by_label("作品版本", exact=True).select_option(str(version))
         desk.get_by_label("子域名前缀").fill(prefix)
-        desk.get_by_role("button", name="开启试玩").click()
-        rows = [page.locator(f'[data-trial="{prefix}"]') for page in pages]
-        expect(rows[1]).to_contain_text(f"V{version}", timeout=15000)
+        desk.get_by_role("button", name="确认发布").click()
+        expect(desk.get_by_role("dialog").locator(f'[data-trial="{prefix}"]')).to_be_visible()
+        desk.get_by_role("dialog").get_by_role("button",name="关闭").click()
+        rows = [page.locator(f'.release-overview [data-trial="{prefix}"]') for page in pages]
+        expect(rows[1]).to_contain_text("在线", timeout=15000)
         url = rows[0].get_by_role("link").get_attribute("href")
         print(f"已发布 V{version} {url}", flush=True)
         args.evidence.mkdir(parents=True, exist_ok=True)
@@ -90,15 +97,48 @@ def run(args):
                 restored = request.post(api_versions + f"/{head['version']}/restore", data={
                     "current":other, "epoch":current["epoch"], "operation_id":str(uuid4())})
                 assert restored.ok, restored.text()
-        rows[1].get_by_role("button", name="停用", exact=True).click()
-        expect(rows[0]).to_contain_text("已停用", timeout=15000)
+        if local:
+            # 显式更新才替换线上产物。改名前后都用真正的访客地址访问。
+            desk.get_by_role("button", name="更新", exact=True).click()
+            publish = desk.get_by_role("dialog")
+            if existing:
+                publish.get_by_label("选择发布地址").select_option(prefix)
+            publish.get_by_label("作品版本").select_option(str(other))
+            publish.get_by_role("button",name="更新发布").click()
+            expect(publish).to_contain_text(f"已发布 V{other}")
+            publish.get_by_role("button", name="关闭").click()
+            assert asset(probe, "/app.js") == newer.body()
+            original_url = url
+            rows[0].get_by_role("button",name="编辑域名").click()
+            settings = desk.get_by_role("dialog")
+            prefix += "-new"
+            settings.get_by_label("子域名前缀").fill(prefix)
+            settings.get_by_role("button",name="保存更改").click()
+            expect(settings).to_contain_text("发布设置已保存")
+            settings.get_by_role("button",name="关闭").click()
+            rows = [page.locator(f'.release-overview [data-trial="{prefix}"]') for page in pages]
+            expect(rows[1]).to_contain_text("在线",timeout=15000)
+            url = rows[0].get_by_role("link").get_attribute("href")
+            assert probe.goto(original_url).ok and probe.url.rstrip("/") == url
+            if not existing:
+                phone.get_by_label("应用状态",exact=True).select_option("off")
+                expect(rows[0]).to_contain_text("离线",timeout=15000)
+                assert probe.goto(original_url).status == 410
+                desk.get_by_label("应用状态",exact=True).select_option("on")
+                expect(rows[1]).to_contain_text("在线",timeout=15000)
+            for tab in visitors:
+                assert tab.goto(url).ok
+        rows[1].get_by_role("button", name="编辑域名").click()
+        dialog = phone.get_by_role("dialog")
+        dialog.locator(".release-setting").filter(has_text=prefix+".").get_by_role("button",name="停用此域名").click()
+        expect(rows[0]).to_contain_text("离线", timeout=15000)
         for tab in visitors:
             assert tab.reload().status == 410
             expect(tab.get_by_role("heading", name="试玩已停用")).to_be_visible()
         for path in ("/app.js", "/app.css"):
             assert probe.goto(url + path).status == 410
         assert request.get(project["preview"] + f"/v/{version}/index.html").ok
-        duplicate = request.post(origin + "/api/shares", data={"prefix":prefix, "version":version+1})
+        duplicate = request.post(origin + "/api/shares", data={"prefix":prefix, "version":max(row["id"] for row in versions)+100})
         assert duplicate.status == 409
         print("PASS 双端发布与停用同步、独立访客、固定产物逐字节一致、入口与资源撤销、历史预览保留", flush=True)
         browser.close()

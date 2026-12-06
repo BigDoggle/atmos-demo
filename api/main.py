@@ -13,7 +13,7 @@ from uuid import UUID, uuid4
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 import work
 import lifecycle
 import versions
@@ -104,7 +104,8 @@ class Favorite(BaseModel):
 @app.get("/api/projects")
 def project_catalog():
     with closing(connect("default")) as hub:
-        published = {r[0] for r in hub.execute("SELECT DISTINCT project FROM project_links WHERE enabled=1")}
+        published = {r[0] for r in hub.execute("""SELECT DISTINCT l.project FROM project_links l
+            LEFT JOIN publication_settings s USING(project) WHERE l.enabled AND coalesce(s.online,1)""")}
         result = []
         for entry in hub.execute("SELECT * FROM projects"):
             with closing(connect(entry["id"])) as db:
@@ -296,8 +297,16 @@ class TrialCreate(BaseModel):
 
 
 class TrialChange(BaseModel):
-    enabled: bool
+    enabled: bool | None = None
+    prefix: str | None = Field(default=None, min_length=1, max_length=63)
+    version: int | None = Field(default=None, gt=0)
+    redirect: bool = False
     revision: int = Field(gt=0)
+
+
+class PublicationStatus(BaseModel):
+    online: bool
+    revision: int = Field(ge=0)
 
 
 TRIAL_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
@@ -311,33 +320,57 @@ def artifact_origin():
     return PREVIEW_ORIGIN if project == "default" else f"{TRIAL_ORIGIN.scheme}://p-{project}.{TRIAL_SUFFIX}"
 
 
+def publication_state(db):
+    project = projects.current.get()
+    return db.execute("""SELECT coalesce((SELECT online FROM publication_settings WHERE project=?),1) AS online,
+        coalesce((SELECT revision FROM publication_settings WHERE project=?),0) +
+        coalesce((SELECT sum(revision) FROM project_links WHERE project=?),0) AS revision""",
+        (project, project, project)).fetchone()
+
+
 def execution_state(db):
     with closing(connect("default")) as hub:
-        revision = hub.execute("SELECT coalesce(sum(revision),0) FROM project_links WHERE project=?",
-                               (projects.current.get(),)).fetchone()[0]
-    return {**work.state(db), "shareRevision":revision}
+        return {**work.state(db), "shareRevision":publication_state(hub)["revision"]}
 
 
 def trial_list(db):
     rows = db.execute("SELECT prefix,version,enabled,revision FROM project_links WHERE project=? ORDER BY rowid DESC",(projects.current.get(),))
-    return {"suffix": TRIAL_SUFFIX, "links": [
+    state = publication_state(db)
+    aliases = {}
+    for alias in db.execute("""SELECT f.target,f.prefix FROM former_domains f JOIN project_links l
+            ON l.prefix=f.target WHERE l.project=? AND f.redirect ORDER BY f.rowid DESC""", (projects.current.get(),)):
+        aliases.setdefault(alias["target"], []).append(alias["prefix"])
+    return {"suffix": TRIAL_SUFFIX, "online": bool(state["online"]), "revision": state["revision"], "links": [
         {**dict(row), "enabled": bool(row["enabled"]),
+         "redirects": aliases.get(row["prefix"], []),
          "url": f"{TRIAL_ORIGIN.scheme}://{row['prefix']}.{TRIAL_SUFFIX}"} for row in rows]}
 
 
 @app.get("/api/shares")
 def list_trials():
-    with closing(connect("default")) as db:
+    with closing(connect("default")) as db, db:
+        db.execute("BEGIN")
         return trial_list(db)
+
+
+def domain_label(value):
+    prefix = value.strip().lower()
+    # 留出 ACE 编码前缀，避免浏览器将无效的国际化域名拒绝或显示为另一名称。
+    if not TRIAL_LABEL.fullmatch(prefix) or (prefix.startswith("xn--") or projects.PREVIEW_LABEL.fullmatch(prefix)):
+        raise HTTPException(422, "此前缀无效或为系统保留，请换一个名称")
+    return prefix
+
+
+def require_built(version):
+    with closing(connect()) as source:
+        if not source.execute("SELECT 1 FROM versions WHERE id=? AND status='built'", (version,)).fetchone():
+            raise HTTPException(409, "只能发布构建成功的版本")
 
 
 @app.post("/api/shares")
 def create_trial(data: TrialCreate, request: Request):
     workspace_request(request)
-    prefix = data.prefix.strip().lower()
-    # 留出 ACE 编码前缀，避免浏览器将无效的国际化域名拒绝或显示为另一名称。
-    if not TRIAL_LABEL.fullmatch(prefix) or (prefix.startswith("xn--") or projects.PREVIEW_LABEL.fullmatch(prefix)):
-        raise HTTPException(422, "此前缀无效或为系统保留，请换一个名称")
+    prefix = domain_label(data.prefix)
     with closing(connect("default")) as db, db:
         db.execute("BEGIN IMMEDIATE")
         existing = db.execute("SELECT version,project FROM project_links WHERE prefix=?", (prefix,)).fetchone()
@@ -346,11 +379,26 @@ def create_trial(data: TrialCreate, request: Request):
         if existing and existing[0] != data.version:
             raise HTTPException(409, f"此前缀已固定到 V{existing[0]}，请换一个前缀")
         if not existing:
-            with closing(connect()) as source:
-                built = source.execute("SELECT 1 FROM versions WHERE id=? AND status='built'", (data.version,)).fetchone()
-            if not built:
-                raise HTTPException(409, "只能为构建成功的版本开启试玩")
+            if db.execute("SELECT 1 FROM former_domains WHERE prefix=?", (prefix,)).fetchone():
+                raise HTTPException(409, "此前缀已被保留，请更换地址")
+            require_built(data.version)
             db.execute("INSERT INTO project_links(prefix,version,project) VALUES(?,?,?)", (prefix, data.version, projects.current.get()))
+        return trial_list(db)
+
+
+@app.patch("/api/publication/status")
+def set_publication_status(data: PublicationStatus, request: Request):
+    workspace_request(request)
+    with closing(connect("default")) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        state = publication_state(db)
+        if data.revision != state["revision"]:
+            raise HTTPException(409, "发布设置已变更，请核对后重试")
+        project = projects.current.get()
+        if not db.execute("SELECT 1 FROM project_links WHERE project=?", (project,)).fetchone():
+            raise HTTPException(409, "请先发布一个版本")
+        db.execute("""INSERT INTO publication_settings VALUES(?,?,1) ON CONFLICT(project)
+            DO UPDATE SET online=excluded.online,revision=revision+1""", (project, data.online))
         return trial_list(db)
 
 
@@ -359,13 +407,30 @@ def change_trial(prefix: str, data: TrialChange, request: Request):
     workspace_request(request)
     with closing(connect("default")) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT enabled,revision FROM project_links WHERE prefix=? AND project=?", (prefix, projects.current.get())).fetchone()
+        row = db.execute("SELECT * FROM project_links WHERE prefix=? AND project=?", (prefix, projects.current.get())).fetchone()
         if not row:
             raise HTTPException(404, "试玩链接不存在")
-        if bool(row["enabled"]) != data.enabled:
-            if row["revision"] != data.revision:
-                raise HTTPException(409, "链接状态已更新，请检查后再试")
-            db.execute("UPDATE project_links SET enabled=?,revision=revision+1 WHERE prefix=?", (data.enabled, prefix))
+        if row["revision"] != data.revision:
+            raise HTTPException(409, "域名已被更新，请核对最新设置后重试")
+        target = domain_label(data.prefix) if data.prefix is not None else prefix
+        version = data.version if data.version is not None else row["version"]
+        enabled = data.enabled if data.enabled is not None else bool(row["enabled"])
+        if version != row["version"]:
+            require_built(version)
+        if target != prefix:
+            taken = db.execute("SELECT 1 FROM project_links WHERE prefix=?", (target,)).fetchone()
+            former = db.execute("SELECT target FROM former_domains WHERE prefix=?", (target,)).fetchone()
+            if taken or (former and former["target"] != prefix):
+                raise HTTPException(409, "此前缀已被使用，请更换地址")
+            # 旧地址始终属于原作品，启用的重定向直接指向新地址，避免多次改名形成跳转链。
+            db.execute("DELETE FROM former_domains WHERE prefix=?", (target,))
+            db.execute("UPDATE former_domains SET target=? WHERE target=?", (target, prefix))
+            db.execute("INSERT INTO former_domains VALUES(?,?,?)", (prefix, target, data.redirect))
+            db.execute("""UPDATE former_domains SET redirect=0 WHERE rowid IN
+                (SELECT rowid FROM former_domains WHERE target=? AND redirect ORDER BY rowid DESC LIMIT -1 OFFSET 2)""", (target,))
+        if (target,version,enabled) != (prefix,row["version"],bool(row["enabled"])):
+            db.execute("UPDATE project_links SET prefix=?,version=?,enabled=?,revision=revision+1 WHERE prefix=?",
+                       (target, version, enabled, prefix))
         return trial_list(db)
 
 
@@ -383,7 +448,8 @@ def trial_certificate(domain: str):
     preview = projects.PREVIEW_LABEL.fullmatch(prefix)
     with closing(connect("default")) as hub:
         if not ((preview and project_exists(preview[1])) or
-                hub.execute("SELECT 1 FROM project_links WHERE prefix=?", (prefix,)).fetchone()):
+                hub.execute("SELECT 1 FROM project_links WHERE prefix=? UNION ALL SELECT 1 FROM former_domains WHERE prefix=?",
+                            (prefix,prefix)).fetchone()):
             raise HTTPException(404)
     return Response(status_code=204)
 
@@ -553,15 +619,22 @@ def artifact(version: int, asset: str):
 def trial_artifact(asset: str, request: Request):
     prefix = trial_prefix(request.url.hostname or "")
     with closing(connect("default")) as db:
-        row = db.execute("SELECT project,version,enabled FROM project_links WHERE prefix=?", (prefix,)).fetchone()
+        row = db.execute("""SELECT l.*,coalesce(s.online,1) AS online FROM project_links l
+            LEFT JOIN publication_settings s USING(project) WHERE l.prefix=? OR l.prefix=(
+            SELECT target FROM former_domains WHERE prefix=? AND redirect)""", (prefix,prefix)).fetchone()
         if not row:
             raise HTTPException(404)
-        if not row["enabled"]:
+        if not row["enabled"] or not row["online"]:
             return Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
                             '<meta name="viewport" content="width=device-width,initial-scale=1">'
                             '<title>试玩已停用</title><main><h1>试玩已停用</h1>'
                             '<p>作品发布者已关闭这个链接。</p></main></html>',
                             status_code=410, media_type="text/html", headers={"Cache-Control":"no-store"})
+        if row["prefix"] != prefix:
+            if asset not in ("", "index.html", "app.js", "app.css"):
+                raise HTTPException(404)
+            return RedirectResponse(f"{TRIAL_ORIGIN.scheme}://{row['prefix']}.{TRIAL_SUFFIX}/{asset}",
+                                    status_code=307, headers={"Cache-Control":"no-store"})
         with closing(connect(row["project"])) as source:
             return artifact_response(source, row["version"], asset or "index.html", "no-store")
 

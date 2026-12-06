@@ -18,8 +18,14 @@ def initialize_catalog(db):
             prefix TEXT PRIMARY KEY, project TEXT NOT NULL, version INTEGER NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1);
         CREATE INDEX IF NOT EXISTS links_by_project ON project_links(project);
+        CREATE TABLE IF NOT EXISTS publication_settings (
+            project TEXT PRIMARY KEY, online INTEGER NOT NULL, revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS former_domains (
+            prefix TEXT PRIMARY KEY, target TEXT NOT NULL, redirect INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS former_domains_by_target ON former_domains(target);
         INSERT OR IGNORE INTO project_links(prefix,project,version,enabled,revision)
-            SELECT prefix,'default',version,enabled,revision FROM trial_links;
+            SELECT prefix,'default',version,enabled,revision FROM trial_links
+            WHERE prefix NOT IN (SELECT prefix FROM former_domains);
     """)
 
 

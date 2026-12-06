@@ -1,91 +1,142 @@
-import { projectFetch } from "./projectPaths";
-import { useEffect, useState, type FormEvent } from "react";
-import { Copy, ExternalLink } from "lucide-react";
-import type { VersionRow } from "./HistoryPanel";
+import { useState, type FormEvent } from "react";
+import { ChevronDown, Copy, Globe2, Pencil, Plus } from "lucide-react";
+import { Thumbnail, type VersionRow } from "./HistoryPanel";
+import { IconButton } from "./ui";
+import type { Domain, PublicationStore } from "./usePublication";
 
-type Trial = {prefix:string; version:number; url:string; enabled:boolean; revision:number};
-type Trials = {suffix:string; links:Trial[]};
-type Props = {rows:VersionRow[]; selected:number; revision:number; listState:string; retryVersions:()=>void};
+type Versions = {rows:VersionRow[]; selected:number; listState:string; retryVersions:()=>void};
+type Props = Versions & {store:PublicationStore};
 
-export function PublishPanel({rows, selected, revision, listState, retryVersions}:Props) {
-  const [version,setVersion] = useState(selected);
-  const [prefix,setPrefix] = useState("");
-  const [data,setData] = useState<Trials>();
-  const [error,setError] = useState("");
-  const [notice,setNotice] = useState("");
-  const [busy,setBusy] = useState(false);
-  const [refresh,setRefresh] = useState(0);
-  const built = rows.filter(row=>row.status==="built");
-  const chosen = built.some(row=>row.id===version) ? version : 0;
+function Badge({online}:{online:boolean}) {
+  return <span className="release-badge" data-online={online}>{online?"在线":"离线"}</span>;
+}
 
-  function receive(next:Trials) {
-    // SSE 刷新与按钮请求可能交错返回。保留修订号总和较新的快照。
-    const stamp = (value:Trials)=>value.links.reduce((total,link)=>total+link.revision,0);
-    setData(old=>old && stamp(old)>stamp(next) ? old : next);
+function Feedback({store}:{store:PublicationStore}) {
+  return store.error ? <p className="release-error" role="alert">{store.error} <button onClick={store.retry}>重新读取</button></p> : null;
+}
+
+function DomainRow({link,online,edit}:{link:Domain;online:boolean;edit:()=>void}) {
+  const [message,setMessage]=useState("");
+  const host=new URL(link.url).host;
+  async function copy() {
+    try {await navigator.clipboard.writeText(link.url);setMessage("已复制");}
+    catch {setMessage("请选中地址并复制");}
   }
-  useEffect(()=>{
-    const controller=new AbortController();
-    projectFetch("/api/shares",{signal:controller.signal,cache:"no-store"}).then(async response=>{
-      if (!response.ok) throw Error();
-      receive(await response.json());
-    }).catch(()=>{if (!controller.signal.aborted) setError("试玩链接读取失败，请重试");});
-    return ()=>controller.abort();
-  },[revision,refresh]);
+  return <div className="release-domain" data-trial={link.prefix}>
+    <Globe2 size={16}/>
+    {online && link.enabled ? <a href={link.url} target="_blank" rel="noreferrer">{host}</a> : <strong>{host}</strong>}
+    <Badge online={online && link.enabled}/>
+    <span className="release-tools"><IconButton icon={Copy} label="复制链接" onClick={copy}/>
+      <IconButton icon={Pencil} label="编辑域名" onClick={edit}/></span>
+    {message && <small role="status">{message}</small>}
+  </div>;
+}
 
-  async function save(link?:Trial) {
-    setBusy(true); setError(""); setNotice("");
-    try {
-      const response=await projectFetch(link ? "/api/shares/"+link.prefix : "/api/shares",{
-        method:link ? "PATCH" : "POST", headers:{"Content-Type":"application/json"},
-        body:JSON.stringify(link ? {enabled:!link.enabled,revision:link.revision} : {prefix,version:chosen}),
-      });
-      const result=await response.json();
-      if (!response.ok) throw Error(typeof result.detail==="string" ? result.detail : "请检查子域名前缀和作品版本");
-      receive(result);
-      if (link) setNotice(link.enabled ? "已停用，再次打开会显示停用提示。" : "已重新开启原版本。");
-      else {
-        const saved=(result as Trials).links.find(item=>item.prefix===prefix.trim().toLowerCase());
-        setNotice(saved?.enabled ? "试玩链接已开启。" : "此链接已停用，可在下方重新开启。");
-        setPrefix("");
-      }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "操作未确认，请刷新链接状态");
-      setRefresh(i=>i+1);
-    } finally {setBusy(false);}
-  }
-  function create(event:FormEvent) {
-    event.preventDefault();
-    if (chosen && prefix.trim() && !busy) void save();
-  }
-  async function copy(url:string) {
-    try {await navigator.clipboard.writeText(url); setNotice("已复制试玩链接。");}
-    catch {setNotice("请长按或右键链接，选择复制链接地址。");}
-  }
-
-  return <section className="trial-panel">
-    <p>试玩链接固定到所选版本。后续修改或恢复版本，访客仍会打开这份作品。</p>
-    <form onSubmit={create}>
-      <label htmlFor="trial-version">作品版本</label>
-      <select id="trial-version" value={chosen} onChange={e=>setVersion(Number(e.target.value))}>
-        <option value={0} disabled>{built.length ? "选择可运行版本" : listState==="loading" ? "正在读取版本…" : "暂无可运行版本"}</option>
-        {built.map(row=><option key={row.id} value={row.id}>V{row.id} · {row.title}</option>)}
-      </select>
-      {listState==="error" && <button type="button" onClick={retryVersions}>重新读取版本</button>}
-      <label htmlFor="trial-prefix">子域名前缀</label>
-      <div className="trial-address"><input id="trial-prefix" value={prefix} onChange={e=>setPrefix(e.target.value)}
-        placeholder="diary" required maxLength={63} autoCapitalize="none" spellCheck={false} autoComplete="off"/>
-        {data && <span>.{data.suffix}</span>}</div>
-      <button className="pill primary" disabled={busy || !chosen || !prefix.trim() || !data}>开启试玩</button>
-    </form>
-    {error && <p role="alert">{error} <button onClick={()=>{setError("");setRefresh(i=>i+1);}}>刷新</button></p>}
-    <div role="status" className="trial-notice">{notice}</div>
-    {data && data.links.length>0 && <ul aria-label="已发布的试玩链接">{data.links.map(link=>
-      <li key={link.prefix} data-trial={link.prefix}>
-        <div><strong>V{link.version}</strong><small>{link.enabled ? "已开启" : "已停用"}</small></div>
-        {link.enabled ? <a href={link.url} target="_blank" rel="noreferrer">{new URL(link.url).host}<ExternalLink size={13}/></a>
-          : <span className="trial-disabled">{new URL(link.url).host}</span>}
-        <div className="trial-actions">{link.enabled && <button onClick={()=>copy(link.url)}><Copy size={13}/>复制链接</button>}
-          <button disabled={busy} onClick={()=>save(link)}>{link.enabled ? "停用" : "重新开启"}</button></div>
-      </li>)}</ul>}
+export function Overview({store,rows,close,publish,manage,inspect}:{
+  store:PublicationStore;rows:VersionRow[];close:()=>void;publish:()=>void;
+  manage:(domain:Domain)=>void;inspect:(version:number)=>void;
+}) {
+  const {data}=store;
+  const links=data?.links ?? [];
+  const versionIds=[...new Set(links.filter(link=>link.enabled).map(link=>link.version))];
+  return <section className="release-overview">
+    <header><h2>线上应用和域名</h2><button className="release-secondary" onClick={close}>关闭</button></header>
+    <Feedback store={store}/>
+    <div className="release-section"><div><h3>应用状态</h3><p>选择应用上线状态</p></div><div className="release-status">
+      {links.length && data ? <label><Badge online={data.online}/><ChevronDown size={14}/>
+        <select aria-label="应用状态" value={data.online?"on":"off"} disabled={store.busy} onChange={event=>{
+          void store.save("/api/publication/status","PATCH",{online:event.target.value==="on",revision:data.revision});
+        }}><option value="on">在线</option><option value="off">离线</option></select></label>
+        : <span>{data?"未发布":"读取中…"}</span>}
+    </div></div>
+    <div className="release-section"><div><h3>线上应用版本</h3><p>{data && !data.online?"重新上线后展示的版本":"当前用户可见的版本"}</p></div>
+      <div className="release-stack">{versionIds.length ? versionIds.map(id=>{
+        const row=rows.find(item=>item.id===id);
+        return <button className="release-version" key={id} onClick={()=>inspect(id)}>
+          {row && <Thumbnail row={row}/>}<span><strong>{row?.title || "版本 "+id}</strong>
+          {row?.createdAt && <time dateTime={row.createdAt}>{new Date(row.createdAt).toLocaleString("zh-CN",{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}</time>}
+          <b>v{id}</b></span></button>;
+      }) : <div className="release-empty">{data?"暂无线上版本":"读取中…"}</div>}</div></div>
+    <div className="release-section"><div><h3>已连接的域名</h3><p>管理用户如何访问你的应用</p></div>
+      <div className="release-stack">{links.map(link=><DomainRow key={link.prefix} link={link} online={!!data?.online} edit={()=>manage(link)}/>)}
+      {data && !links.length && <button className="release-empty" onClick={publish}><Plus size={15}/> 发布作品并设置地址</button>}</div></div>
   </section>;
+}
+
+function VersionSelect({rows,version,change,listState,retryVersions}:Versions & {version:number;change:(id:number)=>void}) {
+  const built=rows.filter(row=>row.status==="built");
+  return <label className="release-field">作品版本
+    <select aria-label="作品版本" value={built.some(row=>row.id===version)?version:0} onChange={event=>change(Number(event.target.value))}>
+      <option value={0} disabled>{listState==="loading"?"正在读取版本…":built.length?"选择可运行版本":"暂无可运行版本"}</option>
+      {built.map(row=><option key={row.id} value={row.id}>V{row.id} · {row.title}</option>)}
+    </select>{listState==="error" && <button type="button" onClick={retryVersions}>重新读取版本</button>}</label>;
+}
+
+function suggestedVersion(rows:VersionRow[],selected:number) {
+  return rows.find(row=>row.id===selected && row.status==="built")?.id ?? rows.find(row=>row.status==="built")?.id ?? 0;
+}
+
+function DomainForm({link,done,...props}:Props & {link:Domain|null;done:()=>void}) {
+  const {store,rows,selected}=props;
+  const [prefix,setPrefix]=useState(link?.prefix ?? "");
+  const [version,setVersion]=useState<number|null>(link?.version ?? null);
+  const [redirect,setRedirect]=useState(true);
+  const chosen=version ?? suggestedVersion(rows,selected);
+  const normalized=prefix.trim().toLowerCase();
+  const changed=link?.prefix!==normalized || chosen!==link.version;
+  async function submit(event:FormEvent) {
+    event.preventDefault();
+    const success=link ? await store.save("/api/shares/"+link.prefix,"PATCH",{prefix:normalized,version:chosen,revision:link.revision,redirect})
+      : await store.save("/api/shares","POST",{prefix:normalized,version:chosen});
+    if (success) done();
+  }
+  return <form className="release-form" onSubmit={submit}>
+    <label htmlFor="trial-prefix">子域名前缀</label>
+    <div className="trial-address"><input id="trial-prefix" value={prefix} onChange={event=>setPrefix(event.target.value)}
+      placeholder="diary" required maxLength={63} autoCapitalize="none" autoComplete="off" spellCheck={false}/>
+      <span>.{store.data?.suffix}</span></div>
+    <VersionSelect {...props} version={chosen} change={setVersion}/>
+    {link && normalized!==link.prefix && <label className="release-check"><input type="checkbox" checked={redirect} onChange={e=>setRedirect(e.target.checked)}/>让原地址跳转到新地址（最多保留两个）</label>}
+    {link && link.redirects.length>0 && <small>跳转至此的地址：{link.redirects.map(alias=>alias+"."+store.data?.suffix).join("、")}</small>}
+    <button className="pill primary" disabled={!store.data || store.busy || !changed || !normalized || !rows.some(r=>r.id===chosen && r.status==="built")}>{link?"保存更改":"确认发布"}</button>
+  </form>;
+}
+
+export function DomainSettings({initial,...props}:Props & {initial:Domain|null}) {
+  const {store}=props;
+  const [edit,setEdit]=useState<Domain|"new"|null>(initial);
+  const [notice,setNotice]=useState("");
+  function done() {setEdit(null);setNotice("发布设置已保存");}
+  return <section className="release-settings"><Feedback store={store}/>
+    <h3>已连接的域名</h3>
+    {store.data?.links.map(link=><div className="release-setting" key={link.prefix}>
+      <DomainRow link={link} online={store.data!.online} edit={()=>{setNotice("");setEdit(link);}}/>
+      <div className="release-setting-actions"><span>关联版本 V{link.version}</span>
+        <button disabled={store.busy} onClick={()=>void store.save("/api/shares/"+link.prefix,"PATCH",{enabled:!link.enabled,revision:link.revision})}>{link.enabled?"停用此域名":"重新开启"}</button></div>
+    </div>)}
+    {edit ? <div className="release-edit"><div><h3>{edit==="new"?"添加域名":"编辑域名"}</h3><button onClick={()=>setEdit(null)}>取消</button></div>
+      <DomainForm key={edit==="new"?"new":edit.prefix+":"+edit.revision} {...props} link={edit==="new"?null:edit} done={done}/></div>
+      : <button className="release-secondary" onClick={()=>{setNotice("");setEdit("new");}}><Plus size={14}/> 添加域名</button>}
+    <small role="status">{notice}</small>
+  </section>;
+}
+
+export function PublishPanel({manage,...props}:Props & {manage:(link:Domain|null)=>void}) {
+  const {store,rows,selected}=props;
+  const links=store.data?.links ?? [];
+  const [domain,setDomain]=useState("");
+  const [version,setVersion]=useState<number|null>(null);
+  const [notice,setNotice]=useState("");
+  const link=links.find(item=>item.prefix===domain) ?? links[0];
+  const target=version ?? suggestedVersion(rows,selected);
+  return <section className="release-popover"><Feedback store={store}/>
+    {!store.data ? <p>正在读取发布设置…</p> : !link ? <DomainForm {...props} link={null} done={()=>setNotice("发布成功")}/>
+    : <><div className="release-field-head"><strong>网站 URL</strong><button onClick={()=>manage(null)}>管理 {links.length} 个域名</button></div>
+      {links.length>1 && <select aria-label="选择发布地址" value={link.prefix} onChange={e=>{setDomain(e.target.value);setNotice("");}}>{links.map(item=><option key={item.prefix}>{item.prefix}</option>)}</select>}
+      <DomainRow link={link} online={store.data.online} edit={()=>manage(link)}/>
+      <VersionSelect {...props} version={target} change={setVersion}/>
+      <footer><span>已发布 V{link.version}</span><button className="pill primary" disabled={store.busy || !target || target===link.version}
+        onClick={async()=>{if(await store.save("/api/shares/"+link.prefix,"PATCH",{version:target,revision:link.revision})) setNotice("已更新到 V"+target);}}>
+        {target===link.version?(target===rows.find(row=>row.status==="built")?.id?"已是最新":"已发布此版本"):"更新发布"}</button></footer></>}
+    <small role="status">{notice}</small></section>;
 }

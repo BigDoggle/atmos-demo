@@ -6,19 +6,15 @@ import {
   CodeXml,
   Copy,
   Download,
-  Eye,
   FileCode,
-  FileText,
   Folder,
   LayoutGrid,
   List,
-  Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
-  Waypoints,
 } from "lucide-react";
-import { IconButton, Mark, readPreference, writePreference } from "./ui";
+import { IconButton, readPreference, writePreference } from "./ui";
 import type { Snapshot, VersionEditor } from "./useVersionEditor";
 
 const SourceEditor = lazy(() => import("./SourceEditor"));
@@ -225,72 +221,6 @@ export function AssetsPanel() {
         <Box size={32} />
         <p>{search ? "没有匹配的素材" : "暂无资源"}</p>
       </div>
-    </section>
-  );
-}
-
-export function Overview({
-  preview,
-  model,
-  thinking,
-  searchRoles,
-  showCode,
-  showPreview,
-}: {
-  preview: string;
-  model?: string;
-  thinking?: string;
-  searchRoles?: string[];
-  showCode: () => void;
-  showPreview: () => void;
-}) {
-  return (
-    <section className="overview">
-      <div className="overview-head">
-        <span className="app-mark">
-          <Mark />
-        </span>
-        <div>
-          <h2>共享工作台</h2>
-          <span>{location.host}</span>
-        </div>
-      </div>
-      <h3>管理</h3>
-      <div className="management">
-        <button onClick={showPreview}>
-          <Eye />
-          <span>
-            应用预览<small>打开当前应用</small>
-          </span>
-          <ChevronRight />
-        </button>
-        <button onClick={showCode}>
-          <FileText />
-          <span>
-            项目文件<small>查看与编辑共享源码</small>
-          </span>
-          <ChevronRight />
-        </button>
-      </div>
-      <h3>项目详情</h3>
-      <dl>
-        <dt>
-          <Monitor /> 预览地址
-        </dt>
-        <dd>
-          {preview && (
-            <a href={preview} target="_blank" rel="noreferrer">
-              {new URL(preview).host}
-            </a>
-          )}
-        </dd>
-        <dt>
-          <Waypoints /> 模型
-        </dt>
-        <dd>{model || "暂不可用"}</dd>
-        {thinking && <><dt><Waypoints /> 思考强度</dt><dd>{thinking}</dd></>}
-        {searchRoles && <><dt><Search /> 联网搜索</dt><dd>{searchRoles.length ? searchRoles.join("、") : "已关闭"}</dd></>}
-      </dl>
     </section>
   );
 }

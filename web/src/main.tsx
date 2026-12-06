@@ -48,11 +48,11 @@ import {
 import {
   AssetsPanel,
   CodePanel,
-  Overview,
 } from "./WorkspaceViews";
 import { ConfirmRestore, HistoryPanel, useVersionList, type VersionRow } from "./HistoryPanel";
 import { ProjectGallery, useProjectCatalog } from "./ProjectGallery";
-import { PublishPanel } from "./PublishPanel";
+import { DomainSettings, Overview, PublishPanel } from "./PublishPanel";
+import { usePublication, type Domain } from "./usePublication";
 import { useVersionEditor, type Snapshot } from "./useVersionEditor";
 import { RunQueue } from "./RunQueue";
 import { ChatTimeline } from "./ChatTimeline";
@@ -135,7 +135,8 @@ export function Workbench() {
   const project = useSharedProject(!landing);
   const [view, setView] = useState<View>("preview");
   const [popup, setPopup] = useState<Popup>(null);
-  const [modal, setModal] = useState<"share" | "publish" | null>(null);
+  const [modal, setModal] = useState<"share" | "publish" | "domains" | null>(null);
+  const [domainToEdit,setDomainToEdit] = useState<Domain|null>(null);
   const [nav, setNav] = useState(()=>landing && window.matchMedia("(min-width:1051px)").matches);
   useLayoutEffect(()=>{
     if (!landing && projectId!=="default" && window.matchMedia("(min-width:1250px)").matches) setNav(true);
@@ -159,8 +160,15 @@ export function Workbench() {
   const [loadingVersion,setLoadingVersion] = useState<number|null>(null);
   const [historyError,setHistoryError] = useState("");
   const selectionRequest = useRef<AbortController|null>(null);
-  const versionList = useVersionList(project.execution.historyRevision ?? 0,history || modal==="publish" || project.execution.version>0);
+  const publishing = view==="overview" || modal==="publish" || modal==="domains";
+  const versionList = useVersionList(project.execution.historyRevision ?? 0,history || publishing || project.execution.version>0);
+  const publication = usePublication(publishing,project.execution.shareRevision ?? 0);
   const selectedId = historical?.id ?? project.execution.version;
+  const releaseProps = {store:publication,rows:versionList.rows,selected:selectedId,listState:versionList.state,retryVersions:versionList.retry};
+  const published = !!publication.data?.links.length || !!project.execution.shareRevision;
+  function manageDomains(link:Domain|null) {
+    setDomainToEdit(link);pick("overview");setModal("domains");
+  }
   const selectedRow = versionList.rows.find(row=>row.id===selectedId);
   useEffect(()=>{
     if (!historical || !selectedRow || historical.status===selectedRow.status) return;
@@ -997,7 +1005,7 @@ export function Workbench() {
                   className="pill primary"
                   onClick={() => setModal("publish")}
                 >
-                  发布
+                  {published?"更新":"发布"}
                 </button>
                 </>}
               </div>
@@ -1017,14 +1025,8 @@ export function Workbench() {
                 />}
               </div>
               {view === "overview" && (
-                <Overview
-                  preview={project.preview}
-                  model={project.runtime?.model}
-                  thinking={project.runtime?.thinking_level}
-                  searchRoles={project.runtime?.web_search?.roles}
-                  showCode={() => pick("code")}
-                  showPreview={() => pick("preview")}
-                />
+                <Overview store={publication} rows={versionList.rows} close={()=>pick("preview")}
+                  publish={()=>setModal("publish")} manage={manageDomains} inspect={id=>void inspectVersion(id,"preview")}/>
               )}
               {view === "assets" && <AssetsPanel />}
               {view === "code" && <CodePanel theme={theme} editor={editor} historical={historical} />}
@@ -1039,7 +1041,7 @@ export function Workbench() {
         preview={project.artifactOrigin} select={setSelectedTask} close={()=>setSelectedTask(null)}/>}
       {modal && (
         <Dialog
-          title={modal === "share" ? "分享工作台" : "发布作品"}
+          title={modal === "share" ? "分享工作台" : modal==="domains" ? "域名设置" : published?"已发布":"发布作品"}
           close={() => setModal(null)}
         >
           {modal === "share" ? (
@@ -1059,10 +1061,8 @@ export function Workbench() {
                 {copyHint || "复制链接"}
               </button>
             </>
-          ) : (
-            <PublishPanel rows={versionList.rows} selected={selectedId} revision={project.execution.shareRevision ?? 0}
-              listState={versionList.state} retryVersions={versionList.retry}/>
-          )}
+          ) : modal==="domains" ? <DomainSettings {...releaseProps} initial={domainToEdit}/>
+            : <PublishPanel {...releaseProps} manage={manageDomains}/>}
         </Dialog>
       )}
     </main>
