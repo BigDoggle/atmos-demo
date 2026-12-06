@@ -1,4 +1,6 @@
 import { projectFetch, currentRoot, projectRoot, projectId } from "./projectPaths";
+import { RecentConversation } from "./RecentConversation";
+import { filePath } from "./uploads";
 import {
   useEffect,
   useLayoutEffect,
@@ -38,6 +40,8 @@ import {
   PanelLeftClose,
   Play,
   Plus,
+  Paperclip,
+  X,
   RefreshCw,
   Smartphone,
   Square,
@@ -142,7 +146,9 @@ export function Workbench() {
     if (!landing && projectId!=="default" && window.matchMedia("(min-width:1250px)").matches) setNav(true);
   },[landing]);
   const catalog = useProjectCatalog(nav || landing, projectId!=="default");
-  const title = catalog.rows.find(entry=>entry.id===projectId)?.title ?? "共享工作台";
+  const title = project.execution.projectTitle ?? catalog.rows.find(entry=>entry.id===projectId)?.title ?? "共享工作台";
+  const filePicker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement>(null);
   const running = !landing && project.execution.active && ["ready","running"].includes(project.execution.active.status);
   const [chat, setChat] = useState(true);
   // 首次打开后保留原生抽屉，让关闭动画和快速重开都沿用同一个节点。
@@ -459,8 +465,8 @@ export function Workbench() {
     writePreference("chat-width", String(w));
   }
   async function send(e: FormEvent) {
-    if (project.draft.trim()) {readingVersion.current=false;if (historical || contextMessages) exitHistorical();}
-    if (feed.current && project.draft.trim()) feed.current.scrollTop = feed.current.scrollHeight;
+    if (project.outgoing) {readingVersion.current=false;if (historical || contextMessages) exitHistorical();}
+    if (feed.current && project.outgoing) feed.current.scrollTop = feed.current.scrollHeight;
     setPopup(null);
     await project.submit(e, team, home);
   }
@@ -487,6 +493,14 @@ export function Workbench() {
             {project.error}
           </div>
         )}
+        <input hidden type="file" multiple ref={filePicker} aria-label="选择文件" disabled={project.busy}
+          onChange={e=>{project.addFiles(Array.from(e.target.files||[]));e.target.value="";}}/>
+        <input hidden type="file" multiple {...{webkitdirectory:""}} ref={folderPicker} aria-label="选择文件夹" disabled={project.busy}
+          onChange={e=>{project.addFiles(Array.from(e.target.files||[]));e.target.value="";}}/>
+        {!!project.files.length && <div className="draft-files">{project.files.map(file=>
+          <span key={filePath(file)} title={filePath(file)}><Paperclip size={13}/><small>{filePath(file)}</small>
+            <button type="button" aria-label={"移除 "+filePath(file)} disabled={project.busy} onClick={()=>project.removeFile(file)}><X size={13}/></button>
+          </span>)}</div>}
         <div className="mention-editor" data-composing={composition !== null}>
           <div className="mention-backdrop" aria-hidden="true">
             <div className="mention-mirror" ref={mirror}><MentionText text={project.draft} editing composition={composition} />{"\u200b"}</div>
@@ -539,7 +553,7 @@ export function Workbench() {
                 !e.shiftKey
               ) {
                 e.preventDefault();
-                if (project.draft.trim() && (home || project.historyReady))
+                if (project.outgoing && (home || project.historyReady))
                   form.current?.requestSubmit();
               }
             }}
@@ -573,6 +587,8 @@ export function Workbench() {
             />
             {popup === "compose" && (
               <div className="popover above">
+                <button type="button" disabled={project.busy} onClick={()=>{setPopup(null);filePicker.current?.click();}}><Paperclip/>上传文件</button>
+                <button type="button" disabled={project.busy} onClick={()=>{setPopup(null);folderPicker.current?.click();}}><FolderOpen/>上传文件夹</button>
                 <button type="button"
                   aria-pressed={team}
                   onClick={() => {
@@ -594,21 +610,16 @@ export function Workbench() {
             )}
           </div>
           <span className="spacer" />
-          {running && project.draft.trim() && <>
+          {running && project.outgoing && <>
             <button type="submit" className="send-now" disabled={project.busy}>加入队列</button>
-            <button type="button" className="send-now" onClick={async ()=>{
-              const text=project.draft;
-              if (await project.control("guide",{run:project.execution.active!.id,text})) {
-                project.setDraft(current=>current===text?"":current);
-              }
-            }}>立即发送</button></>}
+            <button type="button" className="send-now" disabled={project.busy} onClick={()=>project.sendGuide(project.execution.active!.id)}>立即发送</button></>}
           <span className="voice" title="语音输入尚未接入">
             <AudioLines size={16} />
           </span>
           {running ? <button type="button" title="停止执行" aria-label="停止执行" className="send round"
             onClick={()=>project.recover("stop")}><Square size={13} fill="currentColor"/></button>
           : <button type="submit" title="发送 · Enter" aria-label="发送留言" className="send round"
-              disabled={!project.draft.trim() || project.busy || (!home && !project.historyReady)}><ArrowUp size={18}/></button>}
+              disabled={!project.outgoing || project.busy || (!home && !project.historyReady)}><ArrowUp size={18}/></button>}
         </div>
       </form>
     );
@@ -640,8 +651,8 @@ export function Workbench() {
         </button>
         <div className="side-section">最近</div>
         <div className="sidebar-recent">{catalog.rows.map(entry=>
-          <button key={entry.id} title={entry.title} aria-current={!landing && entry.id===projectId?"page":undefined} className={!landing && entry.id===projectId?"selected":""}
-            onClick={()=>navigate(projectRoot(entry.id)+"/")}>{entry.title}</button>)}</div>
+          <RecentConversation key={entry.id} entry={entry} selected={!landing && entry.id===projectId}
+            refresh={catalog.refresh} open={()=>void navigate(projectRoot(entry.id)+"/")}/>)}</div>
         <span className="spacer" />
         <button onClick={swapTheme}>
           {theme === "dark" ? <Sun /> : <Moon />}切换到
@@ -1028,7 +1039,7 @@ export function Workbench() {
                 <Overview store={publication} rows={versionList.rows} close={()=>pick("preview")}
                   publish={()=>setModal("publish")} manage={manageDomains} inspect={id=>void inspectVersion(id,"preview")}/>
               )}
-              {view === "assets" && <AssetsPanel />}
+              {view === "assets" && <AssetsPanel revision={project.items.filter(m=>m.attachments?.length).at(-1)?.id ?? 0} />}
               {view === "code" && <CodePanel theme={theme} editor={editor} historical={historical} />}
             </div>
           </section>

@@ -228,7 +228,9 @@ export function ChatTimeline({messages, execution,openTask,openVersion,versions,
       {row.type === "agent" ? <AgentTurn block={row} openTask={openTask} openVersion={openVersion} sources={sourcesByRun.get(row.run ?? 0) || noSources} historyEnd={historyEnd}
         cards={[...cards].filter(([,key])=>row.key===key).map(([id])=><VersionCard key={id} id={id} rows={versions} selected={selected} open={openVersion}/>)}
         fresh={row.firstId === undefined ? row.run !== initialRun : row.firstId > historyEnd}/> : row.type === "user" ?
-        <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><p className="bubble" title={date.toLocaleString("zh-CN")}>{row.message.reply_to && <small className="reply-reference">回复问题 #{row.message.reply_to}</small>}<MentionText text={row.message.text} /></p></article>
+        <article className={"user-turn" + (row.message.id > historyEnd ? " turn-enter" : "")} aria-label="用户消息"><div className="bubble" title={date.toLocaleString("zh-CN")}>{row.message.reply_to && <small className="reply-reference">回复问题 #{row.message.reply_to}</small>}<MentionText text={row.message.text} />
+          {row.message.attachments?.map(file=><a className="message-file" key={file.id} download href={currentRoot+"/api/attachments/"+file.id}><FileCode2 size={14}/>{file.path}</a>)}
+        </div></article>
         : row.message.kind==="version" && row.message.version ? <VersionCard id={row.message.version} rows={versions} selected={selected} open={openVersion}/>
         : <p className="system-notice">{row.message.version ? <button className="version-link" onClick={()=>openVersion(row.message.version!)}>{row.message.text}</button> : row.message.text}</p>}
     </Fragment>;

@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { IconButton, readPreference, writePreference } from "./ui";
 import type { Snapshot, VersionEditor } from "./useVersionEditor";
+import {currentRoot, projectFetch} from "./projectPaths";
+import type {Attachment} from "./uploads";
 
 const SourceEditor = lazy(() => import("./SourceEditor"));
 
@@ -188,9 +190,22 @@ export function CodePanel({ theme, editor, historical }: {
   );
 }
 
-export function AssetsPanel() {
+export function AssetsPanel({revision}:{revision:number}) {
   const [list, setList] = useState(false);
   const [search, setSearch] = useState("");
+  const [files,setFiles] = useState<Attachment[]>([]);
+  const [status,setStatus] = useState("正在读取素材");
+  const [retry,setRetry] = useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    projectFetch("/api/attachments",{signal:controller.signal}).then(async res=>{
+      if (!res.ok) throw Error();
+      const rows=await res.json();
+      if (!controller.signal.aborted) {setFiles(rows);setStatus("");}
+    }).catch(()=>{if (!controller.signal.aborted) setStatus("读取失败");});
+    return ()=>controller.abort();
+  },[revision,retry]);
+  const visible=files.filter(file=>file.path.toLowerCase().includes(search.trim().toLowerCase()));
   return (
     <section className="assets-view">
       <header>
@@ -217,10 +232,14 @@ export function AssetsPanel() {
         </label>
       </header>
       <span className="filter-chip">全部</span>
-      <div className="center-empty">
+      {status==="读取失败" && <button onClick={()=>setRetry(v=>v+1)}>素材读取失败 · 重试</button>}
+      {visible.length ? <div className={"asset-files"+(list?" as-list":"")}>
+        {visible.map(file=><a key={file.id} download href={currentRoot+"/api/attachments/"+file.id}>
+          <FileCode size={18}/><span>{file.path}</span><Download size={14}/></a>)}
+      </div> : <div className="center-empty">
         <Box size={32} />
-        <p>{search ? "没有匹配的素材" : "暂无资源"}</p>
-      </div>
+        <p>{status || (search ? "没有匹配的素材" : "暂无资源")}</p>
+      </div>}
     </section>
   );
 }

@@ -39,7 +39,9 @@ def paused(db):
 
 
 def queue(db):
-    return [dict(r) for r in db.execute("""SELECT id,text,recipient FROM runs WHERE status='queued'
+    return [dict(r) for r in db.execute("""SELECT id,text,recipient,
+                                           (SELECT count(*) FROM attachments a WHERE a.operation=runs.operation) AS fileCount
+                                           FROM runs WHERE status='queued'
                                            ORDER BY coalesce(queue_pos,id),id""")]
 
 
@@ -50,10 +52,14 @@ def questions(db, run):
 
 
 def guide(db, run, role):
-    rows = [dict(r) for r in db.execute("""SELECT g.message AS id,m.text FROM run_guidance g
+    rows = [dict(r) for r in db.execute("""SELECT g.message AS id,m.text,m.attachments FROM run_guidance g
         JOIN messages m ON m.id=g.message WHERE g.run=? AND g.seen=0 AND (g.role IS NULL OR g.role=?)
         ORDER BY g.message""", (run,role))]
     db.executemany("UPDATE run_guidance SET role=? WHERE message=?", [(role,r["id"]) for r in rows])
+    for row in rows:
+        files = row.pop("attachments")
+        if files:
+            row["attachments"] = json.loads(files)
     return rows
 
 
@@ -98,7 +104,7 @@ def control(db, command, data, log, promote, route, start_run):
         db.execute("UPDATE user_questions SET answer=? WHERE id=?",(answer,q["id"]))
         return
     text = item["text"] if item else data["text"]
-    msg = log(db,run,"user","guidance",text)
+    msg = log(db,run,"user","guidance",text,operation=item["operation"] if item else data.get("upload_operation"))
     db.execute("INSERT INTO run_guidance(message,run) VALUES(?,?)",(msg,run))
     if item:
         db.execute("UPDATE runs SET status='sent',message_id=? WHERE id=?", (msg,item["id"]))

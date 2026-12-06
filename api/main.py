@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID, uuid4
 from typing import Literal
 
@@ -18,6 +18,8 @@ import work
 import lifecycle
 import versions
 import projects
+import attachments
+from attachments import Upload
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -60,12 +62,12 @@ def initialize_project(project):
 
 def project_ids():
     with closing(connect("default")) as db:
-        return [r[0] for r in db.execute("SELECT id FROM projects ORDER BY rowid")]
+        return [r[0] for r in db.execute("SELECT id FROM projects WHERE deleted=0 ORDER BY rowid")]
 
 
 def project_exists(project):
     with closing(connect("default")) as db:
-        return db.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone() is not None
+        return db.execute("SELECT 1 FROM projects WHERE id=? AND deleted=0", (project,)).fetchone() is not None
 
 
 @asynccontextmanager
@@ -84,6 +86,7 @@ app.add_middleware(projects.ProjectScope, exists=project_exists)
 
 
 class NewMessage(BaseModel):
+    attachments: list[Upload] = Field(default_factory=list, max_length=100)
     operation_id: UUID
     text: str = Field(min_length=1, max_length=2000)
     team: bool = True
@@ -107,7 +110,7 @@ def project_catalog():
         published = {r[0] for r in hub.execute("""SELECT DISTINCT l.project FROM project_links l
             LEFT JOIN publication_settings s USING(project) WHERE l.enabled AND coalesce(s.online,1)""")}
         result = []
-        for entry in hub.execute("SELECT * FROM projects"):
+        for entry in hub.execute("SELECT id,title,favorite,created FROM projects WHERE deleted=0"):
             with closing(connect(entry["id"])) as db:
                 activity = db.execute("SELECT created_at FROM messages ORDER BY id DESC LIMIT 1").fetchone()
                 result.append({**dict(entry), "favorite":bool(entry["favorite"]), "published":entry["id"] in published,
@@ -120,9 +123,13 @@ def project_catalog():
 def create_project(message: NewMessage, request: Request):
     workspace_request(request)
     project = message.operation_id.hex
+    files = attachments.prepare(message.attachments)
     with closing(connect("default")) as hub, hub:
         hub.execute("BEGIN IMMEDIATE")
-        if not hub.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():
+        registered = hub.execute("SELECT deleted FROM projects WHERE id=?", (project,)).fetchone()
+        if registered and registered["deleted"]:
+            raise HTTPException(410, "对话已删除")
+        if not registered:
             if hub.execute("SELECT 1 FROM project_links WHERE prefix=?", ("p-"+project,)).fetchone():
                 raise HTTPException(409, "项目预览地址已占用")
             initialize_project(project)
@@ -134,7 +141,7 @@ def create_project(message: NewMessage, request: Request):
         with closing(connect(project)) as db, db:
             if db.execute("SELECT 1 FROM clone_origin").fetchone():
                 raise HTTPException(409, "该操作编号已用于克隆项目")
-            work.enqueue(db, str(message.operation_id), message.text, message.team, 0)
+            work.enqueue(db, str(message.operation_id), message.text, message.team, 0, files)
     return {"id": project}
 
 
@@ -152,7 +159,9 @@ def clone_project(version: int, body: CloneProject, request: Request):
     target, origin = body.operation_id.hex, projects.current.get()
     with closing(connect("default")) as hub, hub:
         hub.execute("BEGIN IMMEDIATE")
-        registered = hub.execute("SELECT 1 FROM projects WHERE id=?", (target,)).fetchone()
+        registered = hub.execute("SELECT deleted FROM projects WHERE id=?", (target,)).fetchone()
+        if registered and registered["deleted"]:
+            raise HTTPException(410, "对话已删除")
         with closing(connect(origin)) as source:
             snapshot = source.execute("SELECT id,files,status,js,css,error FROM versions WHERE id=?", (version,)).fetchone()
         if not snapshot:
@@ -180,9 +189,50 @@ def clone_project(version: int, body: CloneProject, request: Request):
 def set_favorite(project: str, body: Favorite, request: Request):
     workspace_request(request)
     with closing(connect("default")) as db, db:
-        if not db.execute("UPDATE projects SET favorite=? WHERE id=?", (body.favorite, project)).rowcount:
+        if not db.execute("UPDATE projects SET favorite=? WHERE id=? AND deleted=0", (body.favorite, project)).rowcount:
             raise HTTPException(404, "项目不存在")
     return {"favorite":body.favorite}
+
+
+class RenameProject(BaseModel):
+    title: str = Field(min_length=1, max_length=80)
+
+
+@app.patch("/api/projects/{project}")
+def rename_project(project: str, body: RenameProject, request: Request):
+    workspace_request(request)
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(422, "请输入对话名称")
+    with closing(connect("default")) as db, db:
+        if not db.execute("UPDATE projects SET title=? WHERE id=? AND deleted=0", (title,project)).rowcount:
+            raise HTTPException(404, "对话不存在")
+    return {"title":title}
+
+
+@app.delete("/api/projects/{project}", status_code=204)
+def delete_project(project: str, request: Request):
+    workspace_request(request)
+    with closing(connect("default")) as db, db:
+        if not db.execute("UPDATE projects SET deleted=1 WHERE id=?", (project,)).rowcount:
+            raise HTTPException(404, "对话不存在")
+    return Response(status_code=204)
+
+
+@app.get("/api/attachments")
+def project_attachments():
+    with closing(connect()) as db:
+        return attachments.visible(db)
+
+
+@app.get("/api/attachments/{asset}")
+def download_attachment(asset: str):
+    with closing(connect()) as db:
+        row = attachments.visible(db, asset)
+    name = quote(row["path"].split("/")[-1], safe="")
+    return Response(row["data"], media_type="application/octet-stream",
+                    headers={"Content-Disposition":f"attachment; filename*=UTF-8''{name}",
+                             "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff"})
 
 
 @app.get("/api/health")
@@ -217,7 +267,8 @@ def add_message(message: NewMessage, request: Request):
         raise HTTPException(403, "来源与工作台不匹配")
     # 同一次发送可在网络中断后重试，提交和事件共用同一条 SQLite 记录。
     with closing(connect()) as db, db:
-        return work.enqueue(db, str(message.operation_id), message.text, message.team, message.anchor)
+        return work.enqueue(db, str(message.operation_id), message.text, message.team, message.anchor,
+                            attachments.prepare(message.attachments))
 
 
 @app.post("/api/runs/{run}/{decision}")
@@ -246,6 +297,7 @@ def recover(run: int, decision: str, request: Request):
 
 
 class QueueCommand(BaseModel):
+    attachments: list[Upload] = Field(default_factory=list, max_length=100)
     operation_id: UUID
     action: Literal["pause","play","edit","remove","move","send_item","guide","answer"]
     run: int | None = Field(default=None,gt=0)
@@ -259,14 +311,23 @@ class QueueCommand(BaseModel):
 @app.post("/api/queue")
 def update_queue(body: QueueCommand, request: Request):
     workspace_request(request)
-    data = body.model_dump(exclude={"operation_id"})
+    data = body.model_dump(exclude={"operation_id","attachments"})
+    files = attachments.prepare(body.attachments)
+    if files:
+        if body.action != "guide":
+            raise HTTPException(422, "此队列操作不接收附件")
+        data["upload_operation"] = str(body.operation_id)
+        data["digests"] = {p:v[0] for p,v in files.items()}
     data["text"] = data["text"].strip()
     if body.action in ("guide","answer","edit") and not data["text"]:
         raise HTTPException(422,"请输入内容")
     with closing(connect()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        lifecycle.once(db,"user:"+str(body.operation_id),data,
-                       lambda: lifecycle.control(db,body.action,data,work.log,work.promote,work.route,work.start_run))
+        def apply():
+            if files:
+                attachments.save(db, str(body.operation_id), files)
+            return lifecycle.control(db,body.action,data,work.log,work.promote,work.route,work.start_run)
+        lifecycle.once(db,"user:"+str(body.operation_id),data,apply)
         return execution_state(db)
 
 
@@ -330,7 +391,9 @@ def publication_state(db):
 
 def execution_state(db):
     with closing(connect("default")) as hub:
-        return {**work.state(db), "shareRevision":publication_state(hub)["revision"]}
+        entry = hub.execute("SELECT title FROM projects WHERE id=? AND deleted=0", (projects.current.get(),)).fetchone()
+        return {**work.state(db), "projectTitle":entry["title"] if entry else None,
+                "shareRevision":publication_state(hub)["revision"]}
 
 
 def trial_list(db):
@@ -624,7 +687,7 @@ def trial_artifact(asset: str, request: Request):
             SELECT target FROM former_domains WHERE prefix=? AND redirect)""", (prefix,prefix)).fetchone()
         if not row:
             raise HTTPException(404)
-        if not row["enabled"] or not row["online"]:
+        if not row["enabled"] or not row["online"] or not project_exists(row["project"]):
             return Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
                             '<meta name="viewport" content="width=device-width,initial-scale=1">'
                             '<title>试玩已停用</title><main><h1>试玩已停用</h1>'
@@ -724,6 +787,9 @@ async def events(request: Request, after: int = Query(default=0, ge=0)):
         yield ": connected\n\n"
         while not await request.is_disconnected():
             rows, execution = await asyncio.to_thread(messages_since, cursor)
+            if execution["projectTitle"] is None:
+                yield "event: deleted\ndata: {}\n\n"
+                return
             for row in rows:
                 cursor = row["id"]
                 yield f"id: {cursor}\nevent: message\ndata: {json.dumps(row, ensure_ascii=False)}\n\n"

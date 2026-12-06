@@ -132,6 +132,9 @@ export async function runTeam(job, runtime, model, call, signal) {
           if (historyRequired && !consulted && name !== "project_history")
             throw Error("接手时请先调用 project_history 定位项目原文。");
           const value = await execute(args, _id);
+          if (name === "read_attachment" && value.image) {
+            return {content:[{type:"text",text:value.path},{type:"image",mimeType:value.mimeType,data:value.image}],details:{}};
+          }
           return result(value);
         },
       });
@@ -162,6 +165,8 @@ export async function runTeam(job, runtime, model, call, signal) {
         return rows;
       },
     );
+    tool("read_attachment","读取用户附件","按本项目消息中附件的 id 读取 UTF-8 文本或 PNG/JPEG/WebP 图片。长文本按 next 字符位置翻页，其他格式只返回元数据。",
+      {id:str,offset:optional(integer)}, args => call("read_attachment",args));
     if (!peerQuestion && purpose !== "summary")
       tool("ask_user","等待用户澄清","当继续工作确实需要用户决定时，提出一个具体问题并等待此问题的回复。普通需求继续排队。",
         {question:Type.String({minLength:1,maxLength:1500})},async ({question},operation_id) => {
@@ -550,6 +555,7 @@ export async function runTeam(job, runtime, model, call, signal) {
       activeSessions.set(role, session);
       const updates = await call("task_inbox", {role});
       let input = task ? `${from || "工作台"} 交给你的正式任务 #${task}：\n${instruction}` : instruction;
+      if (job.attachments?.length) input += "\n本次用户消息的附件（按需调用 read_attachment）：\n" + JSON.stringify(job.attachments);
       for (const q of job.checkpoint?.questions || []) {
         if (q.role !== role || (q.task ?? null) !== (task ?? null)) continue;
         const answer = q.answer ?? await waitForAnswer(call,role,q.id,signal);

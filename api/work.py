@@ -7,12 +7,13 @@ import time
 import task_cards as cards
 import versions
 import lifecycle
+import attachments
 from uuid import uuid4
 
 from fastapi import HTTPException
 
 ROLES = ("Mike", "Emma", "Bob", "Alex", "David", "Iris", "Sarah", "Adrian")
-PUBLIC = "id,text,created_at,author,kind,run_id,version,sources,task_id,reply_to"
+PUBLIC = "id,text,created_at,author,kind,run_id,version,sources,task_id,reply_to,attachments"
 PAGE = (
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
     '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -32,6 +33,7 @@ def initialize(db):
         "sources": "TEXT",
         "task_id": "INTEGER",
         "reply_to": "INTEGER",
+        "attachments": "TEXT",
     }.items():
         if name not in columns:
             db.execute(f"ALTER TABLE messages ADD COLUMN {name} {spec}")
@@ -62,6 +64,7 @@ def initialize(db):
           enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1);
     """)
     with db:
+        attachments.initialize(db)
         cards.initialize(db)
         versions.initialize(db)
         lifecycle.initialize(db)
@@ -69,6 +72,9 @@ def initialize(db):
 
 def public_message(row):
     message = dict(row)
+    files = message.pop("attachments", None)
+    if files:
+        message["attachments"] = json.loads(files)
     sources = message.pop("sources", None)
     if sources is not None:
         message["sources"] = json.loads(sources)
@@ -76,11 +82,13 @@ def public_message(row):
 
 
 def log(db, run, author, kind, text, version=None, operation=None, sources=None, task=None):
+    files = attachments.refs(db, operation) if operation else []
     cur = db.execute(
-        """INSERT INTO messages(operation_id,text,author,kind,run_id,version,sources,task_id)
-                        VALUES(?,?,?,?,?,?,?,?)""",
+        """INSERT INTO messages(operation_id,text,author,kind,run_id,version,sources,task_id,attachments)
+                        VALUES(?,?,?,?,?,?,?,?,?)""",
         (operation or str(uuid4()), text, author, kind, run, version,
-         json.dumps(sources, ensure_ascii=False) if sources is not None else None, task),
+         json.dumps(sources, ensure_ascii=False) if sources is not None else None, task,
+         json.dumps(files, ensure_ascii=False) if files else None),
     )
     return cur.lastrowid
 
@@ -113,7 +121,7 @@ def start_run(db,row):
     db.execute("UPDATE runs SET status='ready',message_id=? WHERE id=?",(msg,row["id"]))
 
 
-def enqueue(db, operation, text, team, anchor):
+def enqueue(db, operation, text, team, anchor, files=None):
     db.execute("BEGIN IMMEDIATE")
     old = db.execute("SELECT * FROM runs WHERE operation=?", (operation,)).fetchone()
     legacy = db.execute(
@@ -125,6 +133,7 @@ def enqueue(db, operation, text, team, anchor):
         or (not old and legacy and legacy["text"] != text)
     ):
         raise HTTPException(409, "操作标识已用于其他内容")
+    attachments.save(db, operation, files or {}, bool(old or legacy))
     if legacy:
         return public_message(legacy)
     if not old:
@@ -207,6 +216,7 @@ def claim(db):
     ).fetchone()
     return {
         **dict(row),
+        "attachments": attachments.refs(db, row["operation"]),
         "lease": token,
         "resuming": row["touched"] is not None,
         "pending": [dict(t) for t in pending],
@@ -243,6 +253,8 @@ def action(db, run, lease, op, data):
 
 
 def perform(db, row, run, role, op, data):
+    if op == "read_attachment":
+        return attachments.read(db, data["id"], max(0, int(data.get("offset", 0))))
     if op == "guidance":
         return lifecycle.guide(db,run,role)
     if op == "guidance_seen":

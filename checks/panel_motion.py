@@ -43,7 +43,7 @@ def run(origin, chrome):
                 nav=page.locator(".sidebar")
                 trigger=page.get_by_role("button",name="展开侧边栏",exact=True)
                 transition(page,trigger,nav,"right",motion)
-                recent=nav.locator(".sidebar-recent button")
+                recent=nav.locator(".sidebar-recent .recent-open")
                 expect(recent.first).to_be_visible()
                 selected=nav.locator('.sidebar-recent [aria-current="page"]')
                 expect(selected).to_have_count(1)

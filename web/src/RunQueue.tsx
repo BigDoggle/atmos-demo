@@ -65,6 +65,7 @@ export function RunQueue({state,control,recover}:Controls) {
           {icon("取消编辑",<X/>,()=>setEdit(null))}
         </form> : <>
           <span className="queue-text"><MentionText text={q.text}/></span>
+          {!!q.fileCount && <small>{q.fileCount} 个附件</small>}
           {queue.length>1 && <>{icon("上移",<ArrowUp/>,()=>move(q.id,queue[i-1]?.id),i===0)}
             {icon("下移",<ArrowDown/>,()=>move(q.id,queue[i+2]?.id??null),i===queue.length-1)}</>}
           {(live || !active) && icon("立即发送此条",<CornerDownLeft/>,()=>void control("send_item",{item:q.id,run:active?.id,expected:q.text}))}

@@ -9,7 +9,10 @@ export function attachGuidance(session, memory, role, call) {
     return typeof message.content === "string" ? message.content :
       message.content?.filter(part => part.type === "text").map(part => part.text).join("\n");
   }
-  function formatted(msg) { return `用户在本轮追加的指令（项目消息 #${msg.id}）：\n${msg.text}`; }
+  function formatted(msg) {
+    const files = msg.attachments?.length ? "\n用户附件：" + JSON.stringify(msg.attachments) : "";
+    return `用户在本轮追加的指令（项目消息 #${msg.id}）：\n${msg.text}${files}`;
+  }
   async function unread() {
     const fresh = [];
     for (const msg of await call("guidance",{role})) {
