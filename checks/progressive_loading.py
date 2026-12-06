@@ -64,7 +64,14 @@ def check(args):
         messages = [{"id": 1, "text": "历史消息", "created_at": datetime.now(timezone.utc).isoformat()}]
         page.route("**/api/project", lambda route: route.fulfill(json={**snapshot, "cursor": 1, "messages": messages}))
         preview = []
-        page.route("**/assets/preview-*.js", lambda route: preview.append(route))
+        release_preview = False
+        def hold_mobile_preview(route):
+            # 请求可能在手机切回预览后才到达；放行已挂起和随后到达的两种情况。
+            if release_preview:
+                route.continue_()
+            else:
+                preview.append(route)
+        page.route("**/assets/preview-*.js", hold_mobile_preview)
         page.goto(args.workbench)
         expect(page.get_by_text("历史消息", exact=True)).to_be_visible()
         expect(page.locator("iframe[src]")).to_have_count(0)
@@ -74,9 +81,14 @@ def check(args):
         expect(page.get_by_text("历史消息", exact=True)).to_be_visible()
         page.get_by_label("共享留言").fill("预览等待时仍可输入")
         page.get_by_role("button", name="预览", exact=True).click()
-        preview.pop().continue_()
+        release_preview = True
+        for route in preview:
+            route.continue_()
         expect(page.locator(".preview-skeleton")).to_have_count(0)
-        page.frame_locator("iframe").get_by_role("button", name="增加一次").click()
+        frame_element = page.locator("iframe")
+        expect(frame_element).to_be_in_viewport(ratio=0.99)
+        frame_element.element_handle().wait_for_element_state("stable")
+        frame_element.content_frame.get_by_role("button", name="增加一次").click()
         expect(page.frame_locator("iframe").locator("output")).to_have_text("01")
         assert not errors, errors
         browser.close()

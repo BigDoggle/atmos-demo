@@ -113,6 +113,10 @@ def run(args):
         button=phone.frame_locator("iframe").get_by_role("button")
         count=int(re.search(r"const count = (\d+);",app)[1])
         expect(button).to_have_text(f"版本联调{count}")
+        # 已加载的作品按钮随外层手机面板一起滑动，需等画框到位再用指针点击。
+        frame_element = phone.locator("iframe")
+        expect(frame_element).to_be_in_viewport(ratio=0.99)
+        frame_element.element_handle().wait_for_element_state("stable")
         button.click()
         expect(button).to_have_text(str(count+1))
         tool(phone,"代码")
