@@ -65,6 +65,7 @@ import { ChatTimeline } from "./ChatTimeline";
 import { TaskCard } from "./TaskCard";
 import { useSharedProject, type Message } from "./useSharedProject";
 import { ChatSkeleton, PreviewPanel, PreviewSkeleton } from "./LoadingPanels";
+import emptyPreviewNailong from "./assets/empty-preview-nailong.webp";
 import {
   Avatar,
   Dialog,
@@ -1052,7 +1053,12 @@ export function Workbench() {
                 </div>}
                 {!head && project.sync === "连接失败" ? <div className="center-empty"><p>未能读取项目预览</p><button className="pill" onClick={project.retryConnection}>重试</button></div>
                   : !head ? <div className="preview-stage" aria-busy="true"><PreviewSkeleton /></div>
-                  : !historical && head.version === 0 ? <div className="preview-empty" role="status"><h2>创建点什么吧</h2><p>告诉团队你想做什么，生成的网页会出现在这里。</p></div>
+                  : !historical && head.version === 0 ? (
+                    <div className="preview-empty" role="status">
+                      <img src={emptyPreviewNailong} alt="" width={104} height={104} />
+                      <h2>创建点什么吧~</h2>
+                    </div>
+                  )
                   : !previewVersion ? <div className="center-empty">此版尚无可运行产物，请查看源码或历史记录</div>
                   : previewUrl && <PreviewPanel
                   key={previewUrl + ":" + reload}

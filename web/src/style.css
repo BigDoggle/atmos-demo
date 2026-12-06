@@ -874,9 +874,25 @@ a svg {
 .preview-cover {
   position: absolute; inset: 0; background: var(--surface); overflow: hidden;
 }
-.preview-empty { width: 100%; padding: 28px; text-align: center; }
-.preview-empty h2 { margin: 0 0 8px; font-size: clamp(20px, 2.4vw, 27px); font-weight: 600; }
-.preview-empty p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
+.preview-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+}
+.preview-empty img {
+  display: block;
+  width: clamp(84px, 10vw, 104px);
+  height: auto;
+  opacity: 0.82;
+}
+.preview-empty h2 {
+  margin: 0;
+  color: var(--muted);
+  font-size: clamp(16px, 1.5vw, 18px);
+  font-weight: 500;
+}
 .preview-skeleton { max-width: 1040px; margin: auto; padding: clamp(16px, 4%, 48px); }
 .preview-skeleton header { display: flex; align-items: center; justify-content: space-between; }
 .preview-skeleton header i { width: 18%; height: 17px; }
