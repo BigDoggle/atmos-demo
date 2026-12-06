@@ -3,8 +3,6 @@ import difflib
 import hashlib
 import json
 import re
-from functools import lru_cache
-from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -45,13 +43,10 @@ def edit_caption(before, after):
     return "修改 " + names + (f" 等 {len(paths)} 个文件" if len(paths)>2 else "")
 
 
-@lru_cache
 def starter():
-    folder = Path(__file__).with_name("starter")
-    if not folder.exists():
-        folder = Path(__file__).resolve().parents[1] / "web" / "src"
-    return {"src/App.tsx": (folder / "StarterApp.tsx").read_text(encoding="utf-8"),
-            "src/preview.css": (folder / "preview.css").read_text(encoding="utf-8")}
+    # V0 只给手动编辑器一个可编译的入口，首次保存才会生成作品。
+    return {"src/App.tsx": "import './preview.css';\n\nexport default function App() {\n  return <main />;\n}\n",
+            "src/preview.css": "body { margin: 0; font-family: system-ui, sans-serif; }\n"}
 
 
 def source(db, version, manual=False):

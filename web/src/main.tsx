@@ -64,7 +64,7 @@ import { RunQueue } from "./RunQueue";
 import { ChatTimeline } from "./ChatTimeline";
 import { TaskCard } from "./TaskCard";
 import { useSharedProject, type Message } from "./useSharedProject";
-import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
+import { ChatSkeleton, PreviewPanel, PreviewSkeleton } from "./LoadingPanels";
 import {
   Avatar,
   Dialog,
@@ -197,9 +197,20 @@ export function Workbench() {
   const editor = useVersionEditor(project.execution.version,project.execution.epoch ?? 0,
     project.execution.historyRevision ?? 0,project.historyReady && view === "code" && !historical,project.updateHead);
   const [mobileWork, setMobileWork] = useState(false);
-  const [earlyPreview] = useState(() => import.meta.env.SSR ? "" :
-    document.querySelector(".preview-stage iframe")?.getAttribute("src") || "");
   const [previewOpened, setPreviewOpened] = useState(false);
+  const [initialHead, setInitialHead] = useState<{version:number; previewVersion:number; artifactOrigin:string} | null>(null);
+  useEffect(() => {
+    if (landing || !previewOpened || project.historyReady) return;
+    // 聊天快照可能较大；先查轻量版本指针，让已有作品独立就绪。
+    const controller = new AbortController();
+    projectFetch("/api/versions/head", {signal:controller.signal}).then(async response => {
+      if (response.ok) {
+        const head = await response.json();
+        if (!controller.signal.aborted) setInitialHead(head);
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [landing, previewOpened, project.historyReady]);
   const [viewportWidth, setViewportWidth] = useState(1024);
   const [phone, setPhone] = useState(false);
   const [reload, setReload] = useState(0);
@@ -639,7 +650,7 @@ export function Workbench() {
         <header>
           <span className="brand">
             <Mark />
-            Atoms
+            AtomsDemo
           </span>
           <IconButton
             icon={PanelLeftClose}
@@ -706,11 +717,11 @@ export function Workbench() {
   const layoutStyle = width
     ? ({ "--chat-width": width + "px" } as CSSProperties)
     : undefined;
-  const canPreview = historical ? historical.status === "built" :
-    project.execution.version === 0 || project.execution.previewVersion > 0;
-  const externalPreview = historical && project.preview
-    ? new URL("/v/"+historical.id+"/index.html",project.artifactOrigin).href : project.preview;
-  const previewUrl = (historical || previewOpened ? externalPreview : "") || earlyPreview;
+  const head = project.historyReady ? project.execution : initialHead;
+  const previewVersion = historical ? (historical.status === "built" ? historical.id : 0) : head?.previewVersion;
+  const origin = project.artifactOrigin || initialHead?.artifactOrigin;
+  const externalPreview = previewVersion && origin ? new URL("/v/"+previewVersion+"/index.html",origin).href : "";
+  const previewUrl = previewOpened ? externalPreview : "";
   const chatHidden = viewportWidth<=740 ? mobileWork : !chat;
   const workspaceHidden = viewportWidth<=740 && !mobileWork;
   return (
@@ -731,7 +742,7 @@ export function Workbench() {
           <header>
             <button className="brand" aria-controls="project-navigation" aria-expanded={nav} onClick={() => setNav(!nav)}>
               <Mark />
-              Atoms
+              AtomsDemo
             </button>
             <a className="pill repo-link" href="https://github.com/BigDoggle/atoms-demo"
               target="_blank" rel="noopener noreferrer">
@@ -907,7 +918,7 @@ export function Workbench() {
                       </button>
                       {view === "preview" && (
                         <>
-                          <button
+                          <button disabled={!externalPreview}
                             onClick={() => {
                               setReload((n) => n + 1);
                               setPopup(null);
@@ -916,7 +927,7 @@ export function Workbench() {
                             <RefreshCw />
                             重新加载预览
                           </button>
-                          {canPreview && externalPreview && (
+                          {externalPreview && (
                             <a
                               href={externalPreview}
                               target="_blank"
@@ -969,7 +980,7 @@ export function Workbench() {
                       </div>
                     )}
                   </div>
-                  {canPreview && externalPreview && (
+                  {externalPreview && (
                     <a
                       className="icon-button"
                       href={externalPreview}
@@ -984,6 +995,7 @@ export function Workbench() {
                   <IconButton
                     icon={RefreshCw}
                     label="重新加载预览"
+                    disabled={!externalPreview}
                     onClick={() => setReload((n) => n + 1)}
                   />
                 </div>
@@ -1038,7 +1050,11 @@ export function Workbench() {
                 {!historical && project.execution.version > 0 && <div className="version-strip">
                   当前源码 V{project.execution.version} · {project.execution.previewVersion ? "预览 V"+project.execution.previewVersion : "尚无可运行预览"} · {project.execution.reviewVersion ? "验收记录 V"+project.execution.reviewVersion:"尚未验收"}
                 </div>}
-                {!canPreview ? <div className="center-empty">此版尚无可运行产物，请查看源码或历史记录</div> : <PreviewPanel
+                {!head && project.sync === "连接失败" ? <div className="center-empty"><p>未能读取项目预览</p><button className="pill" onClick={project.retryConnection}>重试</button></div>
+                  : !head ? <div className="preview-stage" aria-busy="true"><PreviewSkeleton /></div>
+                  : !historical && head.version === 0 ? <div className="preview-empty" role="status"><h2>创建点什么吧</h2><p>告诉团队你想做什么，生成的网页会出现在这里。</p></div>
+                  : !previewVersion ? <div className="center-empty">此版尚无可运行产物，请查看源码或历史记录</div>
+                  : previewUrl && <PreviewPanel
                   key={previewUrl + ":" + reload}
                   url={previewUrl}
                   onRetry={() => setReload((n) => n + 1)}

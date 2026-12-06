@@ -10,8 +10,8 @@ fi
 sha=${BASH_REMATCH[1]}
 digests=("${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}")
 services=(gateway api agent)
-project=/opt/atmos-demo
-state=/var/lib/atmos-demo/deploy
+project=/opt/atoms-demo
+state=/var/lib/atoms-demo/deploy
 install -d -m 700 "$state/releases"
 exec 9>"$state/lock"
 flock -w 600 9
@@ -19,7 +19,7 @@ flock -w 600 9
 compose() {
     local release=$1
     shift
-    DEPLOY_REVISION="$(cat "$release/revision")" docker compose -p atmos-demo \
+    DEPLOY_REVISION="$(cat "$release/revision")" docker compose -p atoms-demo \
         --env-file "$project/.env" -f "$release/compose.yaml" -f "$release/images.yaml" "$@"
 }
 
@@ -84,9 +84,9 @@ cd "$project"
 if [[ ! -L $state/current ]]; then
     initial=$(make_release "$(git rev-parse HEAD)")
     for service in "${services[@]}"; do
-        container=$(docker compose -p atmos-demo ps -q "$service")
+        container=$(docker compose -p atoms-demo ps -q "$service")
         image=$(docker inspect -f '{{.Image}}' "$container")
-        tag="atmos-bootstrap-$service:$(cat "$initial/revision")"
+        tag="atoms-bootstrap-$service:$(cat "$initial/revision")"
         docker tag "$image" "$tag"
         record_image "$initial" "$service" "$tag"
     done
@@ -130,7 +130,7 @@ IFS= read -r actor
 IFS= read -r registry_token
 [[ -n $actor && $actor != -* && ${#actor} -le 100 && -n $registry_token ]] || { echo "Missing registry credentials" >&2; exit 2; }
 export DOCKER_CONFIG
-DOCKER_CONFIG=$(mktemp -d /run/atmos-registry.XXXXXXXX)
+DOCKER_CONFIG=$(mktemp -d /run/atoms-registry.XXXXXXXX)
 on_exit() {
     local status=$?
     trap - EXIT HUP INT TERM

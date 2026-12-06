@@ -69,9 +69,7 @@ def verify(origin, chrome, evidence):
         for root, label in ((first,"甲"),(second,"乙")):
             snapshot=request.get(root+"/api/project").json()
             assert snapshot["execution"]["version"] == 0
-            template=request.get(root+"/api/versions/0?details=false").json()["files"]["src/App.tsx"]
-            source=(template.replace("交互计数器", "阅读计数" if label=="甲" else "创作计数")
-                    .replace('<span aria-hidden="true">＋</span>', "").replace("增加一次","作品"+label+marker))
+            source='export default function App(){ return <button>作品'+label+marker+'</button> }'
             saved=request.post(root+"/api/versions",data={"operation_id":str(uuid4()),"base":0,"epoch":0,
                                                  "changes":{"src/App.tsx":source}})
             assert saved.ok and saved.json()["id"]==1

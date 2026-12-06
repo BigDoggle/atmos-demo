@@ -874,7 +874,9 @@ a svg {
 .preview-cover {
   position: absolute; inset: 0; background: var(--surface); overflow: hidden;
 }
-.preview-stage iframe[data-ready="true"] ~ .preview-cover { display: none; }
+.preview-empty { width: 100%; padding: 28px; text-align: center; }
+.preview-empty h2 { margin: 0 0 8px; font-size: clamp(20px, 2.4vw, 27px); font-weight: 600; }
+.preview-empty p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--muted); }
 .preview-skeleton { max-width: 1040px; margin: auto; padding: clamp(16px, 4%, 48px); }
 .preview-skeleton header { display: flex; align-items: center; justify-content: space-between; }
 .preview-skeleton header i { width: 18%; height: 17px; }

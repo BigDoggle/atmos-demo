@@ -81,7 +81,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Atoms Workbench", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title="AtomsDemo Workbench", lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(projects.ProjectScope, exists=project_exists)
 
 
@@ -527,7 +527,7 @@ def version_list():
 def version_head():
     with closing(connect()) as db:
         db.execute("BEGIN")
-        return versions.state(db)
+        return {**versions.state(db), "artifactOrigin": artifact_origin()}
 
 
 @app.post("/api/versions")

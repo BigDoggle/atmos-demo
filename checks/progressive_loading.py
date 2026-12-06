@@ -18,43 +18,34 @@ def check(args):
         page = desktop.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        entry, history, preview_entry = [], [], []
+        entry, history = [], []
+        origin = desktop.request.get(args.workbench.rstrip("/") + "/api/project").json()["preview"]
+        snapshot = {"preview": origin, "artifactOrigin": origin, "cursor": 0, "messages": [],
+                    "execution": {"active": None, "queue": [], "version": 0, "previewVersion": 0}}
         page.route("**/assets/workbench-*.js", lambda route: entry.append(route))
         page.route("**/api/project", lambda route: history.append(route))
-        page.route("**/assets/preview-*.js", lambda route: preview_entry.append(route))
-        with page.expect_request(lambda r: "/assets/preview-" in r.url and r.url.endswith(".js")):
-            page.goto(args.workbench, wait_until="commit")
+        page.route("**/api/versions/head", lambda route: route.fulfill(json={"version":0,"previewVersion":0,"artifactOrigin":origin}))
+        page.goto(args.workbench, wait_until="commit")
         expect(page.locator(".chat-skeleton")).to_be_visible()
         expect(page.locator(".preview-skeleton")).to_be_visible()
         assert page.locator(".chat-skeleton").evaluate("el => getComputedStyle(el).animationName") == "none"
-        expect(page.locator(".chat-empty")).to_have_count(0)
-        # 聊天和工作台脚本仍在等待时，桌面预览已能独立响应点击。
-        preview_entry.pop().continue_()
-        frame = page.frame_locator("iframe")
-        expect(page.locator(".preview-skeleton")).to_be_hidden()
-        frame.get_by_role("button", name="增加一次").click()
-        expect(frame.locator("output")).to_have_text("01")
+        expect(page.locator("iframe")).to_have_count(0)
         draft = page.get_by_label("共享留言")
         draft.fill("先写下的草稿")
         entry.pop().continue_()
-        expect(page.get_by_label("在浏览器中打开预览")).to_be_visible()
-        expect(frame.locator("output")).to_have_text("01")
+        expect(page.get_by_role("heading", name="创建点什么吧")).to_be_visible()
         expect(page.locator(".chat-skeleton")).to_be_visible()
         expect(draft).to_have_value("先写下的草稿")
         expect(draft).to_be_focused()
-        assert len(history) == 1, "历史请求应复用 HTML 中提前发起的请求"
+        assert len(history) == 1
         history.pop().fulfill(status=503)
         expect(page.get_by_text("未能读取对话记录")).to_be_visible()
-        preview_origin = desktop.request.get(args.workbench.rstrip("/") + "/api/project").json()["preview"]
-        snapshot = {"preview": preview_origin, "cursor": 0, "messages": [], "execution": {
-            "active": None, "queue": [], "activeTools": [], "version": 0, "previewVersion": 0,
-        }}
         page.unroute("**/api/project")
         page.route("**/api/project", lambda route: route.fulfill(json=snapshot))
         page.get_by_role("button", name="重新获取对话").click()
         expect(page.locator(".chat-empty")).to_be_visible()
         expect(draft).to_have_value("先写下的草稿")
-        expect(frame.locator("output")).to_have_text("01")
+        expect(page.locator("iframe")).to_have_count(0)
         desktop.close()
 
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True)
@@ -62,34 +53,28 @@ def check(args):
         page = mobile.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         messages = [{"id": 1, "text": "历史消息", "created_at": datetime.now(timezone.utc).isoformat()}]
-        page.route("**/api/project", lambda route: route.fulfill(json={**snapshot, "cursor": 1, "messages": messages}))
-        preview = []
-        release_preview = False
-        def hold_mobile_preview(route):
-            # 请求可能在手机切回预览后才到达；放行已挂起和随后到达的两种情况。
-            if release_preview:
-                route.continue_()
-            else:
-                preview.append(route)
-        page.route("**/assets/preview-*.js", hold_mobile_preview)
+        built = {**snapshot["execution"], "version":1, "previewVersion":1}
+        page.route("**/api/project", lambda route: route.fulfill(json={**snapshot,"execution":built,"messages":messages}))
+        url = origin.rstrip("/") + "/v/1/index.html"
+        pending = []
+        page.route(url, lambda route: pending.append(route))
         page.goto(args.workbench)
         expect(page.get_by_text("历史消息", exact=True)).to_be_visible()
         expect(page.locator("iframe[src]")).to_have_count(0)
-        page.get_by_role("button", name="预览", exact=True).click()
+        with page.expect_request(url):
+            page.get_by_role("button", name="预览", exact=True).click()
         expect(page.locator(".preview-skeleton")).to_be_visible()
         page.get_by_role("button", name="返回对话").click()
-        expect(page.get_by_text("历史消息", exact=True)).to_be_visible()
         page.get_by_label("共享留言").fill("预览等待时仍可输入")
         page.get_by_role("button", name="预览", exact=True).click()
-        release_preview = True
-        for route in preview:
-            route.continue_()
-        expect(page.locator(".preview-skeleton")).to_have_count(0)
-        frame_element = page.locator("iframe")
-        expect(frame_element).to_be_in_viewport(ratio=0.99)
-        frame_element.element_handle().wait_for_element_state("stable")
-        frame_element.content_frame.get_by_role("button", name="增加一次").click()
-        expect(page.frame_locator("iframe").locator("output")).to_have_text("01")
+        pending.pop().fulfill(content_type="text/html; charset=utf-8", body="""<button onclick="this.textContent='已点击'">打开作品</button>
+            <script>parent.postMessage('atoms:preview-ready','*')</script>""")
+        frame = page.locator("iframe")
+        expect(frame).to_have_attribute("tabindex","0")
+        expect(frame).to_be_in_viewport(ratio=0.99)
+        frame.element_handle().wait_for_element_state("stable")
+        frame.content_frame.get_by_role("button", name="打开作品").click()
+        expect(frame.content_frame.get_by_text("已点击")).to_be_visible()
         assert not errors, errors
         browser.close()
         print("PASS 首屏骨架、草稿接管、两种完成次序、失败重试、手机按需预览与减少动态效果")

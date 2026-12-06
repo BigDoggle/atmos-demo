@@ -5,6 +5,5 @@ WORKDIR /app
 COPY api/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --uid 10001 --create-home atoms && install -d -o atoms -g atoms /data
 COPY api/*.py ./
-COPY web/src/StarterApp.tsx web/src/preview.css ./starter/
 USER atoms
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

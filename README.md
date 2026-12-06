@@ -1,4 +1,4 @@
-# Atoms Demo
+# AtomsDemo
 
 一个模仿 Atoms 工作台的多 Agent 网站开发 Demo。用自然语言描述你的想法，Agent 团队就能协作构建网站，你可以实时预览、继续修改，并一键发布到自己的子域名。
 

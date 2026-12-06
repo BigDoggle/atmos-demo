@@ -35,7 +35,7 @@ jobs:
       name: production
       url: ${{ vars.WORKBENCH_ORIGIN }}
     concurrency:
-      group: atmos-production
+      group: atoms-production
       cancel-in-progress: false
     permissions:
       packages: read
@@ -43,7 +43,7 @@ jobs:
       - name: Release the tested image digests over SSH
         shell: bash
         env:
-          DEPLOY_KEY: ${{ secrets.ATMOS_DEPLOY_KEY }}
+          DEPLOY_KEY: ${{ secrets.ATOMS_DEPLOY_KEY }}
           HOST_KEYS: ${{ vars.SSH_KNOWN_HOSTS }}
           ECS_HOST: ${{ vars.SSH_HOST }}
           REGISTRY_TOKEN: ${{ github.token }}
@@ -63,4 +63,4 @@ jobs:
             ssh -T -i "$keydir/key" -o IdentitiesOnly=yes -o BatchMode=yes \
               -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$keydir/hosts" \
               -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-              "atmos-deploy@$ECS_HOST" "deploy $GITHUB_SHA $GATEWAY $API $AGENT"
+              "atoms-deploy@$ECS_HOST" "deploy $GITHUB_SHA $GATEWAY $API $AGENT"

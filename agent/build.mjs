@@ -7,8 +7,8 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 function Work() {
   useEffect(() => {
-    const ready = () => { if (parent !== window) parent.postMessage("atmos:preview-ready", "*"); };
-    const check = e => { if (e.source === parent && e.data === "atmos:check-preview") ready(); };
+    const ready = () => { if (parent !== window) parent.postMessage("atoms:preview-ready", "*"); };
+    const check = e => { if (e.source === parent && e.data === "atoms:check-preview") ready(); };
     window.addEventListener("message", check);
     ready();
     return () => window.removeEventListener("message", check);

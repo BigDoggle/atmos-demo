@@ -10,7 +10,7 @@ export type Conflict = {current:number; epoch:number; message:string; restored?:
 type Edit = {base:number; epoch:number; changes:Record<string,string>; operation_id:string;
   choice?:"current"|"mine"; expected?:[number,number]; continued_from?:string};
 type Journal = {draft?:Edit; flight?:Edit};
-const key = "atmos:source-autosave" + currentRoot;
+const key = "atoms:source-autosave" + currentRoot;
 
 function loadJournal(): Journal {
   try { return JSON.parse(sessionStorage.getItem(key) || "{}"); } catch { return {}; }

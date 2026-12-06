@@ -24,32 +24,17 @@
         document.head.append(link);
       }
     </script>
-    <title>Atoms · 共享工作台</title>
+    <title>AtomsDemo · 共享工作台</title>
   </head>
   <body>
     <div id="root"></div>
     <script>
-      // 桌面预览与主脚本并行下载。React 接管时沿用这一个 iframe 及其交互状态。
-      const earlyFrame = document.querySelector(".preview-stage iframe");
-      if (inWorkspace && earlyFrame && /^https?:\/\//.test(previewOrigin) && matchMedia("(min-width: 741px)").matches) {
-        function earlyReady(event) {
-          if (event.origin !== "null" || event.source !== earlyFrame.contentWindow ||
-              event.data !== "atmos:preview-ready") return;
-          earlyFrame.dataset.ready = "true";
-          earlyFrame.tabIndex = 0;
-          earlyFrame.removeAttribute("aria-hidden");
-          removeEventListener("message", earlyReady);
-        }
-        addEventListener("message", earlyReady);
-        addEventListener("atmos:preview-attached", () => removeEventListener("message", earlyReady), {once: true});
-        earlyFrame.src = previewOrigin;
-      }
       // 在首次绘制前还原主题和分栏，保持浏览器接管前后的布局一致。
       try {
         const shell = document.querySelector(".workbench");
         if (shell) {
-          if (localStorage.getItem("atmos:theme") === "light") shell.classList.replace("dark", "light");
-          const width = Number(localStorage.getItem("atmos:chat-width"));
+          if (localStorage.getItem("atoms:theme") === "light") shell.classList.replace("dark", "light");
+          const width = Number(localStorage.getItem("atoms:chat-width"));
           if (width > 0) {
             shell.style.setProperty("--chat-width", width + "px");
             shell.querySelector(".splitter")?.setAttribute("aria-valuenow", String(width));

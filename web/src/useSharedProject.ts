@@ -27,7 +27,6 @@ export function useSharedProject(inWorkspace:boolean) {
   const [items, setItems] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
   const [artifactOrigin,setArtifactOrigin] = useState("");
-  const [preview, setPreview] = useState("");
   const [execution, setExecution] = useState<Execution>(idle);
   const updateHead = useCallback((head:Head) => setExecution(old =>
     head.historyRevision < (old.historyRevision ?? 0) ? old : {...old,...head}), []);
@@ -51,8 +50,6 @@ export function useSharedProject(inWorkspace:boolean) {
   const [retry, setRetry] = useState(0);
 
   useLayoutEffect(() => {
-    const configured = document.querySelector<HTMLMetaElement>('meta[name="preview-origin"]')?.content;
-    if (configured && /^https?:\/\//.test(configured)) setPreview(configured);
     // 静态 HTML 已可输入。接管时读取原生输入框，保留用户较早键入的内容。
     setDraft(document.querySelector<HTMLTextAreaElement>(".composer textarea")?.value ?? "");
   }, []);
@@ -86,7 +83,6 @@ export function useSharedProject(inWorkspace:boolean) {
         if (!response.ok) throw Error();
         const project: Snapshot = await response.json();
         if (!alive) return;
-        setPreview(project.preview);
         setArtifactOrigin(project.artifactOrigin || project.preview);
         setItems(project.messages);
         setExecution(project.execution ?? idle);
@@ -196,8 +192,7 @@ export function useSharedProject(inWorkspace:boolean) {
     control,
     items,
     historyReady,
-    artifactOrigin:artifactOrigin || preview,
-    preview: artifactOrigin && execution.previewVersion ? artifactOrigin.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
+    artifactOrigin,
     execution,
     updateHead,
     recover: async (decision: "resume" | "skip" | "stop") => {

@@ -1,5 +1,5 @@
-# 已有 SQLite、会话和证书卷按此项目名寻址。CI 在临时环境中单独设置项目名。
-name: atmos-demo
+# 服务与持久卷统一使用项目名；不同环境可通过 COMPOSE_PROJECT_NAME 隔离。
+name: atoms-demo
 services:
   gateway:
     build:

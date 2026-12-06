@@ -10,7 +10,7 @@ export function ChatSkeleton() {
   );
 }
 
-function PreviewSkeleton() {
+export function PreviewSkeleton() {
   return (
     <div className="preview-cover" aria-hidden="true">
       <div className="preview-skeleton skeleton">
@@ -30,23 +30,16 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
     new URL(url).origin !== window.location.origin ? new URL(url).origin : null;
   const [state, setState] = useState<"pending" | "ready" | "slow">("pending");
   useEffect(() => {
-    // 固定示例使用不透明来源，生成作品使用自己的预览来源；均只接收本次 iframe 的信号。
     const slow = window.setTimeout(() => setState("slow"), 20000);
     const receive = (event: MessageEvent) => {
-      // 已发布的历史版本也使用此消息，品牌更名后继续兼容。
       if (event.origin === (workOrigin || "null") && event.source === frame.current?.contentWindow &&
-          event.data === "atmos:preview-ready") {
+          event.data === "atoms:preview-ready") {
         clearTimeout(slow);
         setState("ready");
       }
     };
     window.addEventListener("message", receive);
-    if (frame.current?.dataset.ready === "true") {
-      clearTimeout(slow);
-      setState("ready");
-    }
-    window.dispatchEvent(new Event("atmos:preview-attached"));
-    frame.current?.contentWindow?.postMessage("atmos:check-preview", "*");
+    frame.current?.contentWindow?.postMessage("atoms:check-preview", "*");
     return () => {
       clearTimeout(slow);
       window.removeEventListener("message", receive);
@@ -58,8 +51,7 @@ export function PreviewPanel({ url, onRetry }: { url: string; onRetry: () => voi
       <iframe ref={frame} title="独立应用预览" src={url || undefined} sandbox={workOrigin ? "allow-scripts allow-same-origin" : "allow-scripts"}
         referrerPolicy="no-referrer" tabIndex={state === "ready" ? 0 : -1}
         aria-hidden={state !== "ready"}
-        suppressHydrationWarning
-        onLoad={() => frame.current?.contentWindow?.postMessage("atmos:check-preview", "*")} />
+        onLoad={() => frame.current?.contentWindow?.postMessage("atoms:check-preview", "*")} />
       {state === "pending" && <PreviewSkeleton />}
       {state === "slow" && <div className="preview-cover panel-retry">
         <p>预览响应较慢</p><button className="pill" onClick={onRetry}>重新加载预览</button>

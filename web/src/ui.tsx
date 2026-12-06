@@ -126,7 +126,7 @@ export function Dialog({
 
 export function readPreference(key: string) {
   try {
-    return localStorage.getItem("atmos:" + key);
+    return localStorage.getItem("atoms:" + key);
   } catch {
     return null;
   }
@@ -134,7 +134,7 @@ export function readPreference(key: string) {
 
 export function writePreference(key: string, value: string) {
   try {
-    localStorage.setItem("atmos:" + key, value);
+    localStorage.setItem("atoms:" + key, value);
   } catch {
     /* 隐私模式下仍保留当前页面状态。 */
   }
