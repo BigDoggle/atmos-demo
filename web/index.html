@@ -8,8 +8,14 @@
     />
     <meta name="theme-color" content="#232323" />
     <meta name="preview-origin" content="__ATMOS_PREVIEW_ORIGIN__" />
-    <link rel="preload" as="fetch" href="/api/project" crossorigin="anonymous" />
     <script>
+      const workspacePath = /^\/p\/[0-9a-f]{32}(?=\/|$)/.exec(location.pathname)?.[0] || "";
+      const inWorkspace = !/^\/(home|projects)\/?$/.test(location.pathname);
+      if (inWorkspace) {
+        const preload = document.createElement("link");
+        preload.rel = "preload"; preload.as = "fetch"; preload.crossOrigin = "anonymous";
+        preload.href = workspacePath + "/api/project"; document.head.append(preload);
+      }
       const previewOrigin = document.querySelector('meta[name="preview-origin"]').content;
       if (/^https?:\/\//.test(previewOrigin) && matchMedia("(min-width: 741px)").matches) {
         const link = document.createElement("link");
@@ -25,7 +31,7 @@
     <script>
       // 桌面预览与主脚本并行下载。React 接管时沿用这一个 iframe 及其交互状态。
       const earlyFrame = document.querySelector(".preview-stage iframe");
-      if (earlyFrame && /^https?:\/\//.test(previewOrigin) && matchMedia("(min-width: 741px)").matches) {
+      if (inWorkspace && earlyFrame && /^https?:\/\//.test(previewOrigin) && matchMedia("(min-width: 741px)").matches) {
         function earlyReady(event) {
           if (event.origin !== "null" || event.source !== earlyFrame.contentWindow ||
               event.data !== "atmos:preview-ready") return;

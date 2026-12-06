@@ -1,3 +1,4 @@
+import { projectFetch, currentRoot } from "./projectPaths";
 import { useEffect, useState } from "react";
 import { Dialog } from "./ui";
 import type { TaskSummary } from "./useSharedProject";
@@ -25,7 +26,7 @@ function CheckEvidence({check:c}:{check:Evidence}) {
     <p>{c.role} · {results.map(s=>(actions[s.action]||s.action)+" "+s.target).join(" → ") || "页面检查"}</p>
     {unfinished && <p>未完成的操作 · {actions[unfinished.action] || unfinished.action} {unfinished.target}</p>}
     {c.report.failure && <p>{c.report.failure}</p>}{c.report.errors?.length ? <p>{c.report.errors.join("\n")}</p>:null}
-    <a href={"/api/checks/"+c.id+"/image"} target="_blank" rel="noreferrer">打开截图 ↗</a></details>;
+    <a href={currentRoot+"/api/checks/"+c.id+"/image"} target="_blank" rel="noreferrer">打开截图 ↗</a></details>;
 }
 
 export function TaskCard({id,revision,preview,select,close}:{
@@ -38,7 +39,7 @@ export function TaskCard({id,revision,preview,select,close}:{
   useEffect(() => {
     const abort = new AbortController();
     setError(false);
-    fetch("/api/tasks/"+id,{signal:abort.signal}).then(async response => {
+    projectFetch("/api/tasks/"+id,{signal:abort.signal}).then(async response => {
       if (!response.ok) throw Error();
       const next = await response.json();
       if (!abort.signal.aborted) setCard(next);

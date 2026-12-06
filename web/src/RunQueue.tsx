@@ -36,19 +36,18 @@ export function RunQueue({state,control,recover}:Controls) {
   function move(id:number,before:number|null) {
     if (id!==before) void control("move",{item:id,before});
   }
-  if (!active && !queue.length && !paused) return null;
+  if (!queue.length && (!active || (live && !state.questions?.length))) return null;
   return <div className="run-controls">
-    {active && <div className="run-strip"><span>{live ? active.recipient+" · 本轮处理中" : "本轮待处理"}</span>
-      {live ? <button onClick={()=>recover("stop")}>停止执行</button> :
-        <><button onClick={()=>recover("resume")}>继续这轮</button><button onClick={()=>recover("skip")}>结束这轮</button></>}
+    {active && !live && <div className="run-strip"><span>本轮待处理</span>
+      <button onClick={()=>recover("resume")}>继续这轮</button><button onClick={()=>recover("skip")}>结束这轮</button>
     </div>}
     {live && state.questions?.map(q=><Question key={q.id} question={q} run={active.id} control={control}/>)}
-    {(queue.length>0 || paused || live) && <section className="run-queue" aria-label="待发送队列">
+    {queue.length>0 && <section className="run-queue" aria-label="待发送队列">
       <header><button aria-expanded={open} onClick={()=>setOpen(!open)}>队列 ({queue.length}) <ChevronDown size={13}/></button>
         {paused && <small>已暂停</small>}
         {icon(paused?"恢复队列":"暂停队列",paused?<Play/>:<Pause/>,()=>void control(paused?"play":"pause"))}
       </header>
-      {open && queue.length>0 && <ol>{queue.map((q,i)=><li key={q.id}
+      <div className="chat-fold" data-open={open} inert={!open} aria-hidden={!open}><div className="fold-clip"><ol>{queue.map((q,i)=><li key={q.id}
         onDragOver={e=>e.preventDefault()} onDrop={e=>{
           e.preventDefault();
           const rect=e.currentTarget.getBoundingClientRect();
@@ -72,7 +71,7 @@ export function RunQueue({state,control,recover}:Controls) {
           {icon("编辑",<Pencil/>,()=>setEdit({id:q.id,value:q.text,original:q.text}))}
           {icon("删除",<Trash2/>,()=>void control("remove",{item:q.id,expected:q.text}))}
         </>}
-      </li>)}</ol>}
+      </li>)}</ol></div></div>
     </section>}
   </div>;
 }

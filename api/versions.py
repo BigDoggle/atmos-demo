@@ -19,6 +19,9 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS editor_inputs(key TEXT PRIMARY KEY, changes TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS manual_builds(version INTEGER PRIMARY KEY, token TEXT, until REAL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS version_thumbnails(version INTEGER PRIMARY KEY, image BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS clone_origin (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), project TEXT NOT NULL,
+            version INTEGER NOT NULL, title TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS version_messages ON messages(version,kind);
         CREATE TRIGGER IF NOT EXISTS source_built AFTER UPDATE OF status ON versions BEGIN
           UPDATE project_head SET revision=revision+1; END;
@@ -197,9 +200,23 @@ def save(db, base, epoch, proposed, run, choice=None, expected=None, original=No
     return data
 
 
+def seed_clone(db, snapshot, origin, title):
+    """只复制所选快照。新项目的版本号、任务和角色会话各自重新开始。"""
+    caption = f"从 V{snapshot['id']} 克隆"
+    db.execute("INSERT INTO clone_origin VALUES(1,?,?,?)", (origin,snapshot["id"],title))
+    db.execute("""INSERT INTO versions(id,parent,run_id,files,status,js,css,error,caption)
+                  VALUES(1,0,0,?,?,?,?,?,?)""",
+               (snapshot["files"],snapshot["status"],snapshot["js"],snapshot["css"],snapshot["error"],caption))
+    db.execute("UPDATE project_head SET version=1,revision=revision+1")
+    if snapshot["status"] == "saved":
+        db.execute("INSERT INTO manual_builds(version) VALUES(1)")
+    return caption
+
+
 def summaries(db):
     rows = db.execute("""SELECT v.id,v.parent,v.status,v.error,v.caption,
-        CASE WHEN v.run_id=0 THEN '手动修改' ELSE 'Alex' END AS author,
+        CASE WHEN v.id=1 AND EXISTS(SELECT 1 FROM clone_origin) THEN '版本克隆'
+             WHEN v.run_id=0 THEN '手动修改' ELSE 'Alex' END AS author,
         (SELECT approved FROM reviews WHERE version=v.id ORDER BY id DESC LIMIT 1) AS approved,
         coalesce(t.goal,r.text,'编辑源码') AS goal, m.created_at AS createdAt
         FROM versions v LEFT JOIN runs r ON r.id=v.run_id

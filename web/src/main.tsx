@@ -1,6 +1,8 @@
+import { projectFetch, currentRoot, projectRoot, projectId } from "./projectPaths";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -18,7 +20,6 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  CircleCheck,
   CodeXml,
   Copy,
   CornerDownLeft,
@@ -31,7 +32,6 @@ import {
   House,
   LayoutGrid,
   Link2,
-  ListChecks,
   Menu,
   Monitor,
   Moon,
@@ -40,9 +40,9 @@ import {
   Plus,
   RefreshCw,
   Smartphone,
+  Square,
   Sun,
   Users,
-  X,
   AtSign,
 } from "lucide-react";
 import {
@@ -50,12 +50,13 @@ import {
   CodePanel,
   Overview,
 } from "./WorkspaceViews";
-import { ConfirmRestore, HistoryPanel, useVersionList, VersionDetails, type VersionRow } from "./HistoryPanel";
+import { ConfirmRestore, HistoryPanel, useVersionList, type VersionRow } from "./HistoryPanel";
+import { ProjectGallery, useProjectCatalog } from "./ProjectGallery";
 import { PublishPanel } from "./PublishPanel";
 import { useVersionEditor, type Snapshot } from "./useVersionEditor";
 import { RunQueue } from "./RunQueue";
 import { ChatTimeline } from "./ChatTimeline";
-import { TaskCard, taskStatus } from "./TaskCard";
+import { TaskCard } from "./TaskCard";
 import { useSharedProject, type Message } from "./useSharedProject";
 import { ChatSkeleton, PreviewPanel } from "./LoadingPanels";
 import {
@@ -127,18 +128,33 @@ function mentionAtCaret(text: string, caret: number) {
 }
 
 export function Workbench() {
-  const project = useSharedProject();
+  const path = typeof location === "undefined" ? "/" : location.pathname.replace(/\/$/, "");
+  const home = path === "/home";
+  const gallery = path === "/projects";
+  const landing = home || gallery;
+  const project = useSharedProject(!landing);
   const [view, setView] = useState<View>("preview");
   const [popup, setPopup] = useState<Popup>(null);
   const [modal, setModal] = useState<"share" | "publish" | null>(null);
-  const [nav, setNav] = useState(false);
-  const [home, setHome] = useState(false);
+  const [nav, setNav] = useState(()=>landing && window.matchMedia("(min-width:1051px)").matches);
+  useLayoutEffect(()=>{
+    if (!landing && projectId!=="default" && window.matchMedia("(min-width:1250px)").matches) setNav(true);
+  },[landing]);
+  const catalog = useProjectCatalog(nav || landing, projectId!=="default");
+  const title = catalog.rows.find(entry=>entry.id===projectId)?.title ?? "共享工作台";
+  const running = !landing && project.execution.active && ["ready","running"].includes(project.execution.active.status);
   const [chat, setChat] = useState(true);
-  const [history, setHistory] = useState(false);
+  // 首次打开后保留原生抽屉，让关闭动画和快速重开都沿用同一个节点。
+  const [historyOpen, setHistory] = useState<boolean|null>(null);
+  const history = historyOpen === true;
   const [historical,setHistorical] = useState<Snapshot|null>(null);
   const [contextMessages,setContextMessages] = useState<Message[]|null>(null);
+  const chatMessages = useMemo(()=>{
+    if (!contextMessages) return project.items;
+    const merged=new Map([...contextMessages,...project.items].map(message=>[message.id,message]));
+    return [...merged.values()].sort((a,b)=>a.id-b.id);
+  },[contextMessages,project.items]);
   const [chatAnchor,setChatAnchor] = useState<number|null>(null);
-  const [detailId,setDetailId] = useState<number|null>(null);
   const [restoreTarget,setRestoreTarget] = useState<{row:VersionRow;current:number;epoch:number}|null>(null);
   const [loadingVersion,setLoadingVersion] = useState<number|null>(null);
   const [historyError,setHistoryError] = useState("");
@@ -146,12 +162,11 @@ export function Workbench() {
   const versionList = useVersionList(project.execution.historyRevision ?? 0,history || modal==="publish" || project.execution.version>0);
   const selectedId = historical?.id ?? project.execution.version;
   const selectedRow = versionList.rows.find(row=>row.id===selectedId);
-  const detailRow = versionList.rows.find(row=>row.id===detailId);
   useEffect(()=>{
     if (!historical || !selectedRow || historical.status===selectedRow.status) return;
     const controller=new AbortController();
     // 查看正在构建的历史源码时，也能收到该版本随后产生的产物或报错。
-    fetch("/api/versions/"+historical.id+"?details=false",{signal:controller.signal}).then(async r=>{
+    projectFetch("/api/versions/"+historical.id+"?details=false",{signal:controller.signal}).then(async r=>{
       if (!r.ok) return;
       const snapshot:Snapshot=await r.json();
       if (!controller.signal.aborted) setHistorical(snapshot);
@@ -167,8 +182,6 @@ export function Workbench() {
   const [viewportWidth, setViewportWidth] = useState(1024);
   const [phone, setPhone] = useState(false);
   const [reload, setReload] = useState(0);
-  const [task, setTask] = useState(true);
-  const [tasksOpen, setTasksOpen] = useState(false);
   const [selectedTask, setSelectedTask] = useState<number | null>(null);
   const tasks = project.execution.tasks || [];
   const [team, setTeam] = useState(true);
@@ -188,16 +201,26 @@ export function Workbench() {
   const matchingMembers = members.filter(([name]) => name.toLowerCase().startsWith(memberQuery));
   const feed = useRef<HTMLDivElement>(null);
   const timeline = useRef<HTMLDivElement>(null);
+  const readingVersion = useRef(false);
+  const visibleBeforeInsert = useRef<{node:Element;top:number}|null>(null);
   const stage = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const toggle = (p: Popup) => setPopup((old) => (old === p ? null : p));
 
-  useEffect(()=>{
-    if (chatAnchor===null || !feed.current?.clientHeight) return;
-    // 手机选版先显示作品，等对话面板再次可见，再定位到交付卡。
+  useLayoutEffect(()=>{
+    const container=feed.current;
+    if (chatAnchor===null || !container?.clientHeight || (viewportWidth<=740 && mobileWork)) return;
+    // 较早的交付可能刚从服务端补入。先保持原先可见的消息，再从这一位置滑向版本卡。
+    const before=visibleBeforeInsert.current;
+    if (before?.node.isConnected) container.scrollTop+=before.node.getBoundingClientRect().top-before.top;
+    visibleBeforeInsert.current=null;
     const frame=requestAnimationFrame(()=>{
       const target=timeline.current?.querySelector('[data-chat-version="'+chatAnchor+'"]');
-      if (target) {target.scrollIntoView({block:"center"});setChatAnchor(null);}
+      if (!target) return;
+      const card=target.getBoundingClientRect();
+      const top=container.scrollTop+card.top-container.getBoundingClientRect().top-(container.clientHeight-card.height)/2;
+      container.scrollTo({top,behavior:matchMedia("(prefers-reduced-motion: reduce)").matches?"instant":"smooth"});
+      setChatAnchor(null);
     });
     return ()=>cancelAnimationFrame(frame);
   },[chatAnchor,mobileWork,viewportWidth,contextMessages,project.items]);
@@ -262,22 +285,22 @@ export function Workbench() {
     const observer = new ResizeObserver(() => {
       if (!container.clientHeight) return;
       const bottom = Math.max(0, container.scrollHeight - container.clientHeight);
-      if (container.scrollTop >= Math.min(previousBottom, bottom) - 56)
+      if (!readingVersion.current && container.scrollTop >= Math.min(previousBottom, bottom) - 56)
         container.scrollTop = bottom;
       previousBottom = bottom;
     });
     observer.observe(list);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [project.historyReady, home, chat, historical?.id]);
+  }, [project.historyReady, home, historical?.id]);
   useEffect(() => {
     const el=feed.current;
     if (!el) return;
     let until=0, timer=0;
-    const arm=()=>{until=performance.now()+800;};
+    const arm=()=>{until=performance.now()+800;readingVersion.current=false;};
     const show=()=>{
       if (performance.now()>until) return;
-      arm();
+      until=performance.now()+800;
       el.classList.add("scrolling");
       clearTimeout(timer);
       timer=window.setTimeout(()=>el.classList.remove("scrolling"),700);
@@ -291,23 +314,16 @@ export function Workbench() {
     if (view === "code" && next !== "code" && editor.dirty && !editor.conflict) void editor.flush();
     if (next === "preview") setPreviewOpened(true);
     setView(next);
-    setHome(false);
     setMobileWork(true);
     setPopup(null);
     setNav(false);
   }
-  function enterProject() {
-    setHome(false);
-    setNav(false);
-    setChat(true);
-    setMobileWork(false);
-    setPopup(null);
+  async function navigate(path:string) {
+    if (editor.dirty && !await editor.flush()) return;
+    window.location.assign(path);
   }
-  function navigateHome() {
-    setHome(true);
-    setNav(window.matchMedia("(min-width: 1051px)").matches);
-    setPopup(null);
-  }
+  function navigateHome() {void navigate("/home");}
+  function navigateProjects() {void navigate("/projects");}
   function swapTheme() {
     const next = theme === "dark" ? "light" : "dark";
     setTheme(next);
@@ -349,7 +365,6 @@ export function Workbench() {
     setHistoryError("");
     if (editor.dirty && !editor.conflict) void editor.flush();
     setHistory(true);
-    setHome(false);
     setPopup(null);
     setNav(false);
   }
@@ -358,6 +373,7 @@ export function Workbench() {
     setLoadingVersion(null);setHistory(false);
   }
   function exitHistorical() {
+    readingVersion.current=false;visibleBeforeInsert.current=null;
     closeHistory();setHistorical(null);setContextMessages(null);setChatAnchor(null);
     requestAnimationFrame(()=>{if (feed.current) feed.current.scrollTop=feed.current.scrollHeight;});
   }
@@ -367,21 +383,39 @@ export function Workbench() {
     selectionRequest.current = controller;
     setLoadingVersion(id);setHistoryError("");
     try {
-      const needsContext = !project.items.some(m=>m.kind==="version" && m.version===id);
+      const needsContext = !chatMessages.some(m=>m.kind==="version" && m.version===id);
       const [source,context] = await Promise.all([
-        fetch("/api/versions/"+id+"?details=false",{signal:controller.signal}),
-        needsContext ? fetch("/api/versions/"+id+"/conversation",{signal:controller.signal}):null
+        projectFetch("/api/versions/"+id+"?details=false",{signal:controller.signal}),
+        needsContext ? projectFetch("/api/versions/"+id+"/conversation",{signal:controller.signal}):null
       ]);
       if (!source.ok || (context && !context.ok)) throw Error();
       const snapshot:Snapshot=await source.json();
       const messages:Message[]|null=context ? await context.json():null;
       if (controller.signal.aborted) return;
+      readingVersion.current=true;
+      const container=feed.current;
+      const visible=container?.clientHeight && Array.from(timeline.current?.children ?? []).find(node=>
+        node.getBoundingClientRect().bottom>container.getBoundingClientRect().top);
+      visibleBeforeInsert.current=visible ? {node:visible,top:visible.getBoundingClientRect().top} : null;
       setHistorical(id===project.execution.version ? null:snapshot);
-      setContextMessages(messages?.length && id!==project.execution.version ? messages:null);
-      setHistory(false);setDetailId(null);setChat(true);pick(next ?? (snapshot.status==="built"?"preview":"code"));
+      if (messages?.length) setContextMessages(previous=>{
+        const merged=new Map([...(previous ?? []),...messages].map(message=>[message.id,message]));
+        return [...merged.values()].sort((a,b)=>a.id-b.id);
+      });
+      setHistory(false);setChat(true);pick(next ?? (snapshot.status==="built"?"preview":"code"));
       setChatAnchor(id);
     } catch {if (!controller.signal.aborted) {setHistoryError("版本读取失败，请再试一次");setHistory(true);}}
     finally {if (!controller.signal.aborted) setLoadingVersion(null);}
+  }
+  async function cloneProject(version:number,name:string,operation:string) {
+    if (!await editor.flush()) throw Error("请先处理当前项目的源码保存问题，再克隆版本");
+    const response=await projectFetch("/api/versions/"+version+"/clone",{
+      method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({title:name,operation_id:operation}),signal:AbortSignal.timeout(30000)
+    });
+    const result=await response.json();
+    if (!response.ok) throw Error(typeof result.detail==="string"?result.detail:"克隆失败，请重试");
+    location.assign(projectRoot(result.id)+"/");
   }
   function confirmRestore(row:VersionRow) {
     setRestoreTarget({row,current:project.execution.version,epoch:project.execution.epoch ?? 0});
@@ -396,15 +430,15 @@ export function Workbench() {
     }
     try {
       if (pending) {
-        const latest = await fetch("/api/versions/head",{cache:"no-store"});
+        const latest = await projectFetch("/api/versions/head",{cache:"no-store"});
         if (!latest.ok) throw Error();
         head = await latest.json();
       }
-      const response=await fetch("/api/versions/"+version+"/restore",{method:"POST",headers:{"Content-Type":"application/json"},
+      const response=await projectFetch("/api/versions/"+version+"/restore",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({operation_id:crypto.randomUUID(),current:head.version,epoch:head.epoch})});
       const result=await response.json();
       if (!response.ok) return result.detail || "恢复失败";
-      project.updateHead(result);exitHistorical();setDetailId(null);return "";
+      project.updateHead(result);exitHistorical();return "";
     } catch {return "恢复结果未确认，请检查当前版本";}
   }
   function resize(x: number) {
@@ -417,11 +451,10 @@ export function Workbench() {
     writePreference("chat-width", String(w));
   }
   async function send(e: FormEvent) {
-    if (home && project.draft.trim()) enterProject();
-    if (historical && project.draft.trim()) exitHistorical();
+    if (project.draft.trim()) {readingVersion.current=false;if (historical || contextMessages) exitHistorical();}
     if (feed.current && project.draft.trim()) feed.current.scrollTop = feed.current.scrollHeight;
     setPopup(null);
-    await project.submit(e, team);
+    await project.submit(e, team, home);
   }
   function share() {
     setCopyHint("");
@@ -430,7 +463,7 @@ export function Workbench() {
   }
   async function copyLink() {
     try {
-      await navigator.clipboard.writeText(location.origin);
+      await navigator.clipboard.writeText(location.origin+currentRoot+ (currentRoot?"/":""));
       setCopyHint("已复制");
     } catch {
       setCopyHint("请选中上方链接复制");
@@ -461,7 +494,7 @@ export function Workbench() {
             value={project.draft}
             disabled={project.busy}
             placeholder={
-              project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
+              !home && project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
             }
             onChange={(e) => {
               project.setDraft(e.target.value);
@@ -498,7 +531,7 @@ export function Workbench() {
                 !e.shiftKey
               ) {
                 e.preventDefault();
-                if (project.draft.trim() && project.historyReady)
+                if (project.draft.trim() && (home || project.historyReady))
                   form.current?.requestSubmit();
               }
             }}
@@ -553,32 +586,28 @@ export function Workbench() {
             )}
           </div>
           <span className="spacer" />
-          {project.execution.active && ["ready","running"].includes(project.execution.active.status) && project.draft.trim() &&
+          {running && project.draft.trim() && <>
+            <button type="submit" className="send-now" disabled={project.busy}>加入队列</button>
             <button type="button" className="send-now" onClick={async ()=>{
               const text=project.draft;
               if (await project.control("guide",{run:project.execution.active!.id,text})) {
                 project.setDraft(current=>current===text?"":current);
               }
-            }}>立即发送</button>}
+            }}>立即发送</button></>}
           <span className="voice" title="语音输入尚未接入">
             <AudioLines size={16} />
           </span>
-          <button
-            type="submit"
-            title="发送 · Enter"
-            aria-label="发送留言"
-            className="send round"
-            disabled={!project.draft.trim() || project.busy || !project.historyReady}
-          >
-            <ArrowUp size={18} />
-          </button>
+          {running ? <button type="button" title="停止执行" aria-label="停止执行" className="send round"
+            onClick={()=>project.recover("stop")}><Square size={13} fill="currentColor"/></button>
+          : <button type="submit" title="发送 · Enter" aria-label="发送留言" className="send round"
+              disabled={!project.draft.trim() || project.busy || (!home && !project.historyReady)}><ArrowUp size={18}/></button>}
         </div>
       </form>
     );
   }
   function sidebar() {
     return (
-      <aside className="sidebar">
+      <aside className="sidebar" id="project-navigation" aria-label="项目导航" inert={!nav} aria-hidden={!nav}>
         <header>
           <span className="brand">
             <Mark />
@@ -597,12 +626,14 @@ export function Workbench() {
           <House />
           首页
         </button>
-        <button onClick={enterProject} className={!home ? "selected" : ""}>
+        <button onClick={navigateProjects} className={gallery ? "selected" : ""}>
           <FolderClosed />
           项目
         </button>
         <div className="side-section">最近</div>
-        <button onClick={enterProject}>共享工作台</button>
+        <div className="sidebar-recent">{catalog.rows.map(entry=>
+          <button key={entry.id} title={entry.title} aria-current={!landing && entry.id===projectId?"page":undefined} className={!landing && entry.id===projectId?"selected":""}
+            onClick={()=>navigate(projectRoot(entry.id)+"/")}>{entry.title}</button>)}</div>
         <span className="spacer" />
         <button onClick={swapTheme}>
           {theme === "dark" ? <Sun /> : <Moon />}切换到
@@ -619,7 +650,7 @@ export function Workbench() {
           onClick={() => toggle("project")}
           aria-expanded={popup === "project"}
         >
-          共享工作台
+          <span className="current-project-title">{title}</span>
           <ChevronDown size={13} />
         </button>
         {popup === "project" && (
@@ -650,8 +681,10 @@ export function Workbench() {
   const canPreview = historical ? historical.status === "built" :
     project.execution.version === 0 || project.execution.previewVersion > 0;
   const externalPreview = historical && project.preview
-    ? new URL("/v/"+historical.id+"/index.html",project.preview).href : project.preview;
+    ? new URL("/v/"+historical.id+"/index.html",project.artifactOrigin).href : project.preview;
   const previewUrl = (historical || previewOpened ? externalPreview : "") || earlyPreview;
+  const chatHidden = viewportWidth<=740 ? mobileWork : !chat;
+  const workspaceHidden = viewportWidth<=740 && !mobileWork;
   return (
     <main
       className={
@@ -663,37 +696,27 @@ export function Workbench() {
       }
       style={layoutStyle}
     >
-      {nav && (
-        <>
-          <button
-            className="nav-backdrop"
-            aria-label="关闭导航"
-            onClick={() => setNav(false)}
-          />
-          {sidebar()}
-        </>
-      )}
-      {home ? (
+      <button className="nav-backdrop" aria-label="关闭导航" inert={!nav} onClick={() => setNav(false)}/>
+      {sidebar()}
+      {gallery ? <ProjectGallery catalog={catalog} nav={nav} openNav={()=>setNav(true)}/> : home ? (
         <section className="home">
           <header>
-            <button className="brand" onClick={() => setNav(!nav)}>
+            <button className="brand" aria-controls="project-navigation" aria-expanded={nav} onClick={() => setNav(!nav)}>
               <Mark />
               Atmos
             </button>
-            <button className="pill" onClick={enterProject}>
-              打开项目 <ChevronRight size={14} />
-            </button>
+            <a className="pill repo-link" href="https://github.com/BigDoggle/atmos-demo"
+              target="_blank" rel="noopener noreferrer">
+              GitHub <ExternalLink size={14} aria-hidden="true"/>
+            </a>
           </header>
           <div className="home-main">
             <h1>你想创造什么？</h1>
             {composer()}
             <div className="recent-project">
               <h2>最近项目</h2>
-              <button onClick={enterProject}>
-                <FolderClosed size={18} />
-                共享工作台
-                <ChevronRight size={15} />
-              </button>
+              {catalog.rows.slice(0,4).map(entry=><button key={entry.id} onClick={()=>navigate(projectRoot(entry.id)+"/")}>
+                <FolderClosed size={18}/>{entry.title}<ChevronRight size={15}/></button>)}
             </div>
           </div>
         </section>
@@ -701,12 +724,14 @@ export function Workbench() {
         <div className="stage-layout" ref={stage}>
           <section
             className={"chat-column " + (!chat ? "chat-collapsed" : "")}
+            id="project-chat" inert={chatHidden} aria-hidden={chatHidden}
             aria-label="项目对话"
           >
             <header className="chat-bar">
               <button
                 className="nav-trigger"
-                aria-label="展开侧边栏"
+                aria-label={nav?"收起项目导航":"展开侧边栏"}
+                aria-controls="project-navigation" aria-expanded={nav}
                 onClick={() => setNav(!nav)}
               >
                 <span className="desktop-mark">
@@ -715,15 +740,6 @@ export function Workbench() {
                 <Menu className="mobile-menu" size={18} />
               </button>
               {projectMenu()}
-              <IconButton
-                icon={ListChecks}
-                className="task-toggle"
-                label={task ? "隐藏任务" : "显示任务"}
-                onClick={() => {
-                  setTask(!task);
-                  setTasksOpen(false);
-                }}
-              />
               <span className="spacer desktop-only" />
               {historical && <button className="history-return desktop-only" title="返回当前版本" aria-label="返回当前版本" onClick={exitHistorical}><ArrowLeft size={14}/> v{historical.id}</button>}
               <IconButton
@@ -736,6 +752,7 @@ export function Workbench() {
                 icon={ChevronsLeft}
                 label="关闭聊天框"
                 className="desktop-only"
+                aria-controls="project-chat" aria-expanded={chat}
                 onClick={() => setChat(false)}
               />
               <IconButton
@@ -747,52 +764,6 @@ export function Workbench() {
               />
             </header>
                 <div className="chat-scroll-area">
-                {task && (
-                  <div className="task-wrap">
-                    <div className="task-banner">
-                      <button
-                        aria-expanded={tasksOpen}
-                        onClick={() => setTasksOpen(!tasksOpen)}
-                      >
-                        {tasks.length ? "项目任务" : "优化你的网站"}<span>{tasks.length ? tasks.length+" 项" : "下一步"}</span>
-                      </button>
-                      <IconButton
-                        icon={X}
-                        label="关闭任务提示"
-                        onClick={() => setTask(false)}
-                      />
-                    </div>
-                    {tasksOpen && (
-                      <div className="task-list">
-                        {tasks.map(t=><button key={t.id} onClick={()=>{setSelectedTask(t.id);setTasksOpen(false);}}>
-                          <span>#{t.id} · {t.recipient}<small>{t.goal.split("\n")[0]}</small></span><em>{taskStatus[t.status] || t.status}</em>
-                        </button>)}
-                        {!tasks.length && <>
-                        <button
-                          onClick={() => {
-                            pick("overview");
-                            setTasksOpen(false);
-                          }}
-                        >
-                          <CircleCheck />
-                          查看应用信息
-                          <ChevronRight />
-                        </button>
-                        <button
-                          onClick={() => {
-                            pick("preview");
-                            setTasksOpen(false);
-                          }}
-                        >
-                          <Monitor />
-                          检查预览
-                          <ChevronRight />
-                        </button>
-                        </>}
-                      </div>
-                    )}
-                  </div>
-                )}
                 <div
                   className="feed"
                   ref={feed}
@@ -814,7 +785,7 @@ export function Workbench() {
                     )
                   ) : (<>
                     <div className="timeline-content" ref={timeline}>
-                      <ChatTimeline messages={contextMessages ?? project.items} execution={project.execution} openTask={setSelectedTask} openVersion={inspectVersion}
+                      <ChatTimeline messages={chatMessages} execution={project.execution} openTask={setSelectedTask} openVersion={inspectVersion}
                         versions={versionList.rows} selected={selectedId}/>
                     </div>
                     {!project.items.length && !project.execution.active && <div className="chat-empty">
@@ -873,13 +844,14 @@ export function Workbench() {
               }}
             />
           )}
-          <section className="workspace" aria-label="工作区">
+          <section className="workspace" aria-label="工作区" inert={workspaceHidden} aria-hidden={workspaceHidden}>
             <header className="workspace-bar">
               {!chat && (
                 <IconButton
                   icon={ChevronsRight}
                   label="打开聊天框"
                   className="desktop-only"
+                  aria-controls="project-chat" aria-expanded={chat}
                   onClick={() => setChat(true)}
                 />
               )}
@@ -1031,10 +1003,6 @@ export function Workbench() {
               </div>
             </header>
             <div className="canvas">
-              {historical && (view==="preview" || view==="code") && <div className="history-context">
-                正在查看 V{historical.id} · 项目当前 V{project.execution.version}
-                {selectedRow?.status==="built" && <button onClick={()=>setModal("publish")}>发布此版本</button>}
-                <button onClick={()=>setDetailId(historical.id)}>版本详情</button></div>}
               <div
                 hidden={view !== "preview"}
                 className={"preview-holder " + (phone ? "phone" : "")}
@@ -1064,12 +1032,11 @@ export function Workbench() {
           </section>
         </div>
       )}
-      {history && <HistoryPanel list={versionList} current={project.execution.version} selected={selectedId}
-        pending={loadingVersion} error={historyError} close={closeHistory} inspect={inspectVersion} details={setDetailId} restore={confirmRestore}/>}
-      {detailRow && <VersionDetails key={detailRow.id} row={detailRow} close={()=>setDetailId(null)} inspect={inspectVersion}/>}
+      {historyOpen!==null && <HistoryPanel open={history} list={versionList} current={project.execution.version} selected={selectedId}
+        pending={loadingVersion} error={historyError} close={closeHistory} inspect={inspectVersion} projectTitle={title} cloneProject={cloneProject} restore={confirmRestore}/>}
       {restoreTarget && <ConfirmRestore row={restoreTarget.row} close={()=>setRestoreTarget(null)} restore={restoreVersion}/>}
       {selectedTask !== null && <TaskCard key={selectedTask} id={selectedTask} revision={tasks.find(t=>t.id===selectedTask)?.revision}
-        preview={project.preview} select={setSelectedTask} close={()=>setSelectedTask(null)}/>}
+        preview={project.artifactOrigin} select={setSelectedTask} close={()=>setSelectedTask(null)}/>}
       {modal && (
         <Dialog
           title={modal === "share" ? "分享工作台" : "发布作品"}
@@ -1083,7 +1050,7 @@ export function Workbench() {
                 <input
                   aria-label="工作台链接"
                   readOnly
-                  value={location.origin}
+                  value={location.origin+currentRoot+(currentRoot?"/":"")}
                   onFocus={(e) => e.target.select()}
                 />
               </label>
@@ -1103,6 +1070,6 @@ export function Workbench() {
 }
 if (!import.meta.env.SSR) {
   const root = document.getElementById("root")!;
-  if (root.hasChildNodes()) hydrateRoot(root, <Workbench />);
+  if (root.hasChildNodes() && !/^\/(home|projects)\/?$/.test(location.pathname)) hydrateRoot(root, <Workbench />);
   else createRoot(root).render(<Workbench />);
 }

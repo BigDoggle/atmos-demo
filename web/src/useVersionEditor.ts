@@ -1,3 +1,4 @@
+import { projectFetch, currentRoot } from "./projectPaths";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type Head = {version:number; epoch:number; previewVersion:number; reviewVersion:number; historyRevision:number};
@@ -9,7 +10,7 @@ export type Conflict = {current:number; epoch:number; message:string; restored?:
 type Edit = {base:number; epoch:number; changes:Record<string,string>; operation_id:string;
   choice?:"current"|"mine"; expected?:[number,number]; continued_from?:string};
 type Journal = {draft?:Edit; flight?:Edit};
-const key = "atmos:source-autosave";
+const key = "atmos:source-autosave" + currentRoot;
 
 function loadJournal(): Journal {
   try { return JSON.parse(sessionStorage.getItem(key) || "{}"); } catch { return {}; }
@@ -39,7 +40,7 @@ export function useVersionEditor(version:number, epoch:number, revision:number, 
     if (!enabled && !live.current.draft) return;
     const controller = new AbortController();
     setLoadError("");
-    fetch("/api/versions/"+target+"?details=false",{signal:controller.signal}).then(async r=>{
+    projectFetch("/api/versions/"+target+"?details=false",{signal:controller.signal}).then(async r=>{
       if (!r.ok) throw Error();
       const s:Snapshot = await r.json();
       if (!controller.signal.aborted) setSnapshot(s);
@@ -55,7 +56,7 @@ export function useVersionEditor(version:number, epoch:number, revision:number, 
         const sent = (live.current.flight ?? live.current.draft)!;
         record({...live.current,flight:sent});
         try {
-          const response = await fetch("/api/versions",{method:"POST",headers:{"Content-Type":"application/json"},
+          const response = await projectFetch("/api/versions",{method:"POST",headers:{"Content-Type":"application/json"},
             body:JSON.stringify(sent),signal:AbortSignal.timeout(20000)});
           const result = await response.json();
           if (!response.ok) {

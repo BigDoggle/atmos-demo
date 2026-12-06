@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import {
   Box,
   Check,
-  ChevronDown,
   ChevronRight,
   CodeXml,
   Copy,
@@ -95,12 +94,12 @@ export function CodePanel({ theme, editor, historical }: {
     {editor.loadError && <button className="pill" onClick={editor.retryLoad}>重试</button>}</div>;
   return (
     <div className="code-view">
-      {tree && (
-        <aside className="file-tree">
+        <aside className="file-tree" inert={!tree} aria-hidden={!tree} id="source-files">
           <div className="file-search">
             <IconButton
               icon={PanelLeftClose}
               label="收起文件树"
+              aria-expanded={tree} aria-controls="source-files"
               onClick={() => setTree(false)}
             />
             <label>
@@ -122,27 +121,27 @@ export function CodePanel({ theme, editor, historical }: {
                   aria-expanded={folder || !!search}
                   onClick={() => setFolder(!folder)}
                 >
-                  {folder || search ? <ChevronDown /> : <ChevronRight />}
+                  <ChevronRight className="folder-chevron" />
                   <Folder size={14} />
                   src
                 </button>
-                {(folder || search) && (
-                  <div className="folder-children">
+                <div className="chat-fold" data-open={folder || !!search} inert={!folder && !search} aria-hidden={!folder && !search}>
+                  <div className="fold-clip folder-children">
                     {paths.filter((p) => p.startsWith("src/")).map(fileButton)}
                   </div>
-                )}
+                </div>
               </>
             )}
             {!paths.length && <p className="hint">没有匹配的文件</p>}
           </div>
         </aside>
-      )}
       <section className="editor">
         <header>
           {!tree && (
             <IconButton
               icon={PanelLeftOpen}
               label="展开文件树"
+              aria-expanded={tree} aria-controls="source-files"
               onClick={() => setTree(true)}
             />
           )}

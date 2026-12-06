@@ -24,8 +24,8 @@ const result = (value) => ({
   details: value?.handoffEvent ? {handoffEvent:value.handoffEvent} : {},
 });
 
-async function openMemory(role, call) {
-  const dir = join("/data/sessions", role);
+async function openMemory(role, call, project) {
+  const dir = project && project !== "default" ? join("/data/sessions/projects", project, role) : join("/data/sessions", role);
   await mkdir(dir, { recursive: true });
   const saved = await call("session", { role });
   if (saved) {
@@ -91,7 +91,7 @@ export async function runTeam(job, runtime, model, call, signal) {
     return result;
   }
   async function performTurn(role, instruction, { task, from, linkedTask, purpose = "direct", historyRequired = false }) {
-    const memory = await openMemory(role, call);
+    const memory = await openMemory(role, call, job.project);
     const publish = (kind, text, version) =>
       call("say", { role, kind, text, version, task: task || linkedTask });
     await publish("status", role + " 正在处理");

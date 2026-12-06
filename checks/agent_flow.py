@@ -25,12 +25,12 @@ def check(args):
 
         def send(text):
             draft.fill(text)
-            desktop.get_by_role("button", name="发送留言").click()
+            draft.press("Enter")
 
         send(
             "做一个阅读打卡网页，标题叫「书页记录」，初始显示「已读 0 页」，点击「读一页」就变成「已读 1 页」。请实际制作并验证。"
         )
-        expect(phone.get_by_text("Mike · 本轮处理中")).to_be_visible(timeout=15000)
+        expect(phone.get_by_role("button",name="停止执行")).to_be_visible(timeout=15000)
         # 执行中从工程师模式提交追改，出队后应由 Alex 接着当前源码做。
         desktop.get_by_label("更多输入选项").click()
         desktop.get_by_role("button", name="团队模式").click()

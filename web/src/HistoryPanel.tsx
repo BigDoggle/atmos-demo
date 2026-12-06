@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { CodeXml, ImageOff, Info, LoaderCircle, Undo2, UserRound, X } from "lucide-react";
+import { projectFetch, currentRoot } from "./projectPaths";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Shuffle, ImageOff, LoaderCircle, Undo2, UserRound, X } from "lucide-react";
 import { Avatar, Dialog, IconButton, members } from "./ui";
-import type { Snapshot } from "./useVersionEditor";
 
 export type VersionRow = {id:number; parent:number; author:string; status:string; approved:number|null; title:string; createdAt:string|null};
 const buildLabel:Record<string,string> = {saved:"等待构建",built:"构建成功",error:"构建失败"};
@@ -19,7 +19,7 @@ export function useVersionList(revision:number, enabled:boolean) {
   useEffect(()=>{
     if (!enabled) return;
     const controller = new AbortController();
-    fetch("/api/versions",{signal:controller.signal}).then(async response=>{
+    projectFetch("/api/versions",{signal:controller.signal}).then(async response=>{
       if (!response.ok) throw Error();
       const rows:VersionRow[] = await response.json();
       if (!controller.signal.aborted) {setRows(rows);setState("ready");}
@@ -43,24 +43,26 @@ function Thumbnail({row}:{row:VersionRow}) {
   },[row.status]);
   return <span className="history-thumbnail" ref={holder}>
     {row.status==="built" && !failed ? visible
-      ? <img src={"/api/versions/"+row.id+"/thumbnail"} loading="lazy" alt="" onError={()=>setFailed(true)}/>
+      ? <img src={currentRoot+"/api/versions/"+row.id+"/thumbnail"} loading="lazy" alt="" onError={()=>setFailed(true)}/>
       : null : <><ImageOff size={18}/><small>{row.status==="built"?"查看预览":buildLabel[row.status]}</small></>}
   </span>;
 }
 
 type DrawerProps = {
+  open:boolean;
   list:ReturnType<typeof useVersionList>; current:number; selected:number; pending:number|null; error:string;
-  close:()=>void; inspect:(id:number)=>void; details:(id:number)=>void; restore:(row:VersionRow)=>void;
+  close:()=>void; inspect:(id:number)=>void; projectTitle:string; cloneProject:(version:number,name:string,operation:string)=>Promise<void>; restore:(row:VersionRow)=>void;
 };
 
-export function HistoryPanel({list,current,selected,pending,error,close,inspect,details,restore}:DrawerProps) {
+export function HistoryPanel({open,list,current,selected,pending,error,close,inspect,projectTitle,cloneProject,restore}:DrawerProps) {
+  const [clone,setClone] = useState<VersionRow|null>(null);
   const drawer = useRef<HTMLDialogElement>(null);
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     const node=drawer.current!;
-    node.showModal();
-    return ()=>node.close();
-  },[]);
-  return <dialog ref={drawer} className="history-drawer" aria-label="历史记录" onCancel={close}
+    if (open && !node.open) node.showModal();
+    if (!open && node.open) node.close();
+  },[open]);
+  return <><dialog ref={drawer} className="history-drawer" aria-label="历史记录" onCancel={e=>{e.preventDefault();close();}}
     onClick={e=>{if (e.target===drawer.current) close();}}>
     <section className="history-sheet">
       <header><h2>历史记录</h2><IconButton icon={X} label="关闭历史记录" onClick={close}/></header>
@@ -82,44 +84,45 @@ export function HistoryPanel({list,current,selected,pending,error,close,inspect,
             </span>
           </button>
           <div className="history-card-actions">
-            <button aria-label={"V"+row.id+" 版本详情"} title="版本详情" onClick={()=>details(row.id)}><Info size={14}/></button>
+            <button aria-label={"克隆 V"+row.id} title="从此版本克隆新项目" onClick={()=>setClone(row)}><Shuffle size={14}/></button>
             {row.id!==current && <button aria-label={"恢复 V"+row.id} onClick={()=>restore(row)}><Undo2 size={13}/>恢复</button>}
           </div>
         </article>)}
       </div>
     </section>
-  </dialog>;
+  </dialog>
+    {clone && <CloneVersion row={clone} projectTitle={projectTitle} close={()=>setClone(null)} cloneProject={cloneProject}/>}</>;
 }
 
-export function VersionDetails({row,close,inspect}:{row:VersionRow;close:()=>void;inspect:(id:number,view:"code"|"preview")=>void}) {
-  const [item,setItem] = useState<Snapshot>();
-  const [error,setError] = useState(false);
-  const [retry,setRetry] = useState(0);
-  useEffect(()=>{
-    const controller = new AbortController();
-    setError(false);
-    fetch("/api/versions/"+row.id,{signal:controller.signal}).then(async r=>{
-      if (!r.ok) throw Error();
-      const data = await r.json();
-      if (!controller.signal.aborted) setItem(data);
-    }).catch(()=>{if (!controller.signal.aborted) setError(true);});
-    return ()=>controller.abort();
-  },[row.id,row.status,row.approved,retry]);
-  return <Dialog title={"V"+row.id+" 版本详情"} close={close}>
-    <section className="version-details"><h3>{row.title}</h3>
-      <p>{row.author} · 父版本 {row.parent?"V"+row.parent:"初始源码"} · {buildLabel[row.status]} · {row.approved==null?"未验收":row.approved?"验收通过":"验收退回"}</p>
-      <button className="pill" onClick={()=>inspect(row.id,"code")}><CodeXml size={14}/>查看源码</button>
-      {error && <button onClick={()=>setRetry(i=>i+1)}>读取详情失败 · 重试</button>}
-      {item && <>{item.error && <pre className="source-error">{item.error}</pre>}
-        <h4>相对{row.parent?" V"+row.parent:"初始源码"}的差异</h4>
-        {Object.entries(item.diff ?? {}).map(([path,diff])=><details key={path}><summary>{path}</summary><pre>{diff}</pre></details>)}
-        <h4>验收依据</h4>
-        {!item.checks?.length && <p>此版本尚无功能检查证据</p>}
-        {item.checks?.map(c=><a key={c.id} href={"/api/checks/"+c.id+"/image"} target="_blank" rel="noreferrer">
-          #{c.id} · {c.role} · {c.viewport==="mobile"?"手机":"桌面"} · {c.ok?"通过":"未通过"} ↗</a>)}
-        {item.reviews?.map((r,i)=><p key={i}>{r.role} · {r.approved?"通过":"退回"} · {r.reason}</p>)}
-      </>}
-    </section>
+function CloneVersion({row,projectTitle,close,cloneProject}:{
+  row:VersionRow;projectTitle:string;close:()=>void;cloneProject:DrawerProps["cloneProject"];
+}) {
+  const [name,setName]=useState(("V"+row.id+" - "+projectTitle).slice(0,80));
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState("");
+  const attempt=useRef<{name:string;id:string}|null>(null);
+  async function submit(event:React.FormEvent) {
+    event.preventDefault();
+    const title=name.trim();
+    if (!title || busy) return;
+    if (attempt.current?.name!==title) attempt.current={name:title,id:crypto.randomUUID()};
+    setBusy(true);setError("");
+    try {
+      await cloneProject(row.id,title,attempt.current.id);
+    } catch (reason) {
+      setError(reason instanceof Error && reason.name==="Error"?reason.message:"未确认克隆结果，请重试");
+      setBusy(false);
+    }
+  }
+  return <Dialog title="从当前版本重新制作" close={()=>{if (!busy) close();}}>
+    <form className="clone-form" onSubmit={submit}>
+      <p>获取 V{row.id} 的作品，并在新项目中继续编辑。</p>
+      <label>项目名称<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required disabled={busy}/></label>
+      <label>目标工作区<select disabled defaultValue="shared"><option value="shared">共享工作区</option></select></label>
+      {error && <p role="alert">{error}</p>}
+      <footer><button type="button" className="pill" onClick={close} disabled={busy}>取消</button>
+        <button className="pill primary" disabled={!name.trim() || busy}><Shuffle size={14}/>{busy?"正在克隆…":"克隆"}</button></footer>
+    </form>
   </Dialog>;
 }
 

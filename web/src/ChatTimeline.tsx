@@ -1,3 +1,4 @@
+import { currentRoot } from "./projectPaths";
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { Brain, Check, CheckCircle2, ChevronDown, Copy, FileCode2, FileSearch, GitBranch, Globe, Handshake, History, ListChecks, MonitorCheck, Wrench } from "lucide-react";
 import { Avatar, members, MentionText } from "./ui";
@@ -175,7 +176,7 @@ function AgentTurn({ block, sources, historyEnd, fresh, openTask, openVersion, c
                   ? <ul className="search-sources">{m.sources.filter(s => /^https?:\/\//i.test(s.url)).map(s =>
                       <li key={s.url}><a href={s.url} target="_blank" rel="noreferrer">{s.title}</a></li>)}</ul>
                   : <p>未找到相关来源</p>)}
-                {evidence && <a href={"/api/checks/"+evidence+"/image"} target="_blank" rel="noreferrer">查看检查截图</a>}
+                {evidence && <a href={currentRoot+"/api/checks/"+evidence+"/image"} target="_blank" rel="noreferrer">查看检查截图</a>}
                 {!!m.version && <button className="version-link" onClick={()=>openVersion(m.version!)}>查看 V{m.version}</button>}
               </li>;
             })}

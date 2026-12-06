@@ -7,9 +7,16 @@
 (serve_trial) {
     header X-Content-Type-Options nosniff
     header Referrer-Policy no-referrer
-    header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'"
+    @project_asset path_regexp project_asset ^/v/[1-9][0-9]*/(index\.html|app\.js|app\.css)$
+    handle @project_asset {
+        header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors {$WORKBENCH_ORIGIN:http://localhost:18080}; form-action 'none'; base-uri 'none'; worker-src 'none'"
+        encode zstd gzip
+        rewrite * /internal/project-preview{path}
+        reverse_proxy api:8000
+    }
     @trial_assets path / /index.html /app.js /app.css
     handle @trial_assets {
+        header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'"
         encode zstd gzip
         rewrite * /internal/trial{path}
         reverse_proxy api:8000
@@ -38,7 +45,8 @@ import /etc/caddy/trial-site.caddy
     header X-Content-Type-Options nosniff
     header Referrer-Policy strict-origin-when-cross-origin
     header Content-Security-Policy "frame-ancestors 'none'"
-    handle /api/* {
+    @workspace_api path_regexp workspace_api ^/(api/|p/[0-9a-f]{32}/api/)
+    handle @workspace_api {
         reverse_proxy api:8000 {
             flush_interval -1
         }

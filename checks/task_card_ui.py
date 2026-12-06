@@ -1,4 +1,4 @@
-"""在已有任务卡联调记录的本地工作台验证两个视口、证据、复制和任务条叠层。"""
+"""在已有任务卡联调记录的本地工作台验证两个视口、证据、复制和对话内任务入口。"""
 
 import argparse
 from pathlib import Path
@@ -28,16 +28,8 @@ def verify(args):
             expect(turn.get_by_text("已复制", exact=True)).to_be_visible()
             # Windows 系统剪贴板用 CRLF 保存多行文字。
             assert page.evaluate("navigator.clipboard.readText()").replace("\r\n", "\n") == original.replace("\r\n", "\n")
-            # 滚动区必须延伸到固定的任务条下面，否则 backdrop-filter 看不到聊天内容。
-            overlap = page.evaluate("""() => {
-                const b=document.querySelector('.task-banner'),f=document.querySelector('.feed');
-                const y=b.getBoundingClientRect().y, top=f.getBoundingClientRect().y;
-                f.scrollTop=100;
-                return [getComputedStyle(b).backdropFilter,Math.abs(y-top),f.scrollTop];
-            }""")
-            assert "blur(" in overlap[0] and overlap[1] < 2 and overlap[2] > 0, overlap
-            page.locator(".task-banner button").first.click()
-            page.locator(".task-list button").filter(has_text=f"#{case['id']} · Alex").click()
+            expect(page.get_by_role("button", name="项目任务")).to_have_count(0)
+            page.locator(".task-entry").filter(has_text=f"任务 #{case['id']}查看任务卡").first.click()
             dialog = page.get_by_role("dialog")
             expect(dialog.get_by_role("heading", name=f"任务 #{case['id']}")).to_be_visible()
             expect(dialog.get_by_text("受阻", exact=True)).to_be_visible()
@@ -69,7 +61,7 @@ def verify(args):
             page.screenshot(path=args.evidence / f"chat-{width}.png")
             context.close()
         browser.close()
-    print("PASS 桌面和手机任务卡、上游往返、退回截图、版本预览、真实剪贴板、时间和毛玻璃叠层")
+    print("PASS 桌面和手机任务卡、上游往返、退回截图、版本预览、真实剪贴板、时间和对话内任务入口")
 
 
 if __name__ == "__main__":

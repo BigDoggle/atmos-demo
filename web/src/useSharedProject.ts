@@ -1,3 +1,4 @@
+import { projectFetch, currentRoot, projectRoot } from "./projectPaths";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { Head } from "./useVersionEditor";
 
@@ -17,12 +18,13 @@ export type Execution = {
   epoch?:number; historyRevision?:number; reviewVersion?:number; shareRevision?:number;
 };
 const idle: Execution = {active:null, queue:[], version:0, previewVersion:0};
-type Snapshot = { messages: Message[]; cursor: number; preview: string; execution?:Execution };
+type Snapshot = { messages: Message[]; cursor: number; preview: string; artifactOrigin?:string; execution?:Execution };
 type Runtime = { runtime: string; model: string; key_configured: boolean; thinking_level?: string; web_search?: {provider:string; roles:string[]} };
 
-export function useSharedProject() {
+export function useSharedProject(inWorkspace:boolean) {
   const [items, setItems] = useState<Message[]>([]);
   const [historyReady, setHistoryReady] = useState(false);
+  const [artifactOrigin,setArtifactOrigin] = useState("");
   const [preview, setPreview] = useState("");
   const [execution, setExecution] = useState<Execution>(idle);
   const updateHead = useCallback((head:Head) => setExecution(old =>
@@ -53,6 +55,7 @@ export function useSharedProject() {
   }
 
   useEffect(() => {
+    if (!inWorkspace) return;
     let alive = true;
     let events: EventSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,16 +70,17 @@ export function useSharedProject() {
     }
     async function connect() {
       try {
-        const response = await fetch("/api/project", { signal: AbortSignal.timeout(20000) });
+        const response = await projectFetch("/api/project", { signal: AbortSignal.timeout(20000) });
         if (!response.ok) throw Error();
         const project: Snapshot = await response.json();
         if (!alive) return;
         setPreview(project.preview);
+        setArtifactOrigin(project.artifactOrigin || project.preview);
         setItems(project.messages);
         setExecution(project.execution ?? idle);
         setHistoryReady(true);
         hadSnapshot = true;
-        events = new EventSource("/api/events?after=" + project.cursor);
+        events = new EventSource(currentRoot+"/api/events?after=" + project.cursor);
         events.onopen = () => {backoff=800;setSync("已同步");};
         // 重启窗口可能返回 502，此时原生 EventSource 会永久关闭。重读带游标的快照再订阅。
         events.onerror = reconnect;
@@ -91,7 +95,7 @@ export function useSharedProject() {
       }
     }
     void connect();
-    void fetch("/api/runtime")
+    void projectFetch("/api/runtime")
       .then((r) => (r.ok ? r.json() : undefined))
       .then((value) => {
         if (alive) setRuntime(value);
@@ -102,26 +106,27 @@ export function useSharedProject() {
       clearTimeout(timer);
       events?.close();
     };
-  }, [retry]);
+  }, [retry,inWorkspace]);
 
-  async function submit(event: FormEvent, team:boolean) {
+  async function submit(event: FormEvent, team:boolean, create=false) {
     event.preventDefault();
     const text = draft.trim();
     if (busy || !text) return;
     // 首次提交可能已落库，重试同一正文时复用请求标识。
     const current =
-      attempt?.text === text ? attempt : { text, team, anchor:items.at(-1)?.id ?? 0, id: crypto.randomUUID() };
+      attempt?.text === text && attempt.team === team ? attempt : { text, team, anchor:items.at(-1)?.id ?? 0, id: crypto.randomUUID() };
     setAttempt(current);
     setBusy(true);
     setError("");
     try {
-      const response = await fetch("/api/messages", {
+      const response = await fetch(create ? "/api/projects" : currentRoot+"/api/messages", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ operation_id: current.id, text, team:current.team, anchor:current.anchor }),
       });
       if (!response.ok) throw Error();
       const saved = await response.json();
+      if (create) {location.assign(projectRoot(saved.id)+"/"); return;}
       if (!saved.queued) receive(saved);
       setDraft("");
       setAttempt(undefined);
@@ -138,7 +143,7 @@ export function useSharedProject() {
     const id = pendingControls.current.get(key) ?? crypto.randomUUID();
     pendingControls.current.set(key,id);
     try {
-      const res = await fetch("/api/queue",{method:"POST",headers:{"Content-Type":"application/json"},
+      const res = await projectFetch("/api/queue",{method:"POST",headers:{"Content-Type":"application/json"},
         body:JSON.stringify({action,...data,operation_id:id})});
       if (!res.ok) {
         if (res.status < 500) pendingControls.current.delete(key);
@@ -158,13 +163,14 @@ export function useSharedProject() {
     control,
     items,
     historyReady,
-    preview: preview && execution.previewVersion ? preview.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
+    artifactOrigin:artifactOrigin || preview,
+    preview: artifactOrigin && execution.previewVersion ? artifactOrigin.replace(/\/$/, "") + "/v/" + execution.previewVersion + "/index.html" : preview,
     execution,
     updateHead,
     recover: async (decision: "resume" | "skip" | "stop") => {
       if (!execution.active) return;
       try {
-        const response = await fetch("/api/runs/"+execution.active.id+"/"+decision,{method:"POST"});
+        const response = await projectFetch("/api/runs/"+execution.active.id+"/"+decision,{method:"POST"});
         if (!response.ok) throw Error();
         setExecution(await response.json());
         setError("");

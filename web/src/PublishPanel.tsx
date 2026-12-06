@@ -1,3 +1,4 @@
+import { projectFetch } from "./projectPaths";
 import { useEffect, useState, type FormEvent } from "react";
 import { Copy, ExternalLink } from "lucide-react";
 import type { VersionRow } from "./HistoryPanel";
@@ -24,7 +25,7 @@ export function PublishPanel({rows, selected, revision, listState, retryVersions
   }
   useEffect(()=>{
     const controller=new AbortController();
-    fetch("/api/shares",{signal:controller.signal,cache:"no-store"}).then(async response=>{
+    projectFetch("/api/shares",{signal:controller.signal,cache:"no-store"}).then(async response=>{
       if (!response.ok) throw Error();
       receive(await response.json());
     }).catch(()=>{if (!controller.signal.aborted) setError("试玩链接读取失败，请重试");});
@@ -34,7 +35,7 @@ export function PublishPanel({rows, selected, revision, listState, retryVersions
   async function save(link?:Trial) {
     setBusy(true); setError(""); setNotice("");
     try {
-      const response=await fetch(link ? "/api/shares/"+link.prefix : "/api/shares",{
+      const response=await projectFetch(link ? "/api/shares/"+link.prefix : "/api/shares",{
         method:link ? "PATCH" : "POST", headers:{"Content-Type":"application/json"},
         body:JSON.stringify(link ? {enabled:!link.enabled,revision:link.revision} : {prefix,version:chosen}),
       });

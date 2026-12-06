@@ -11,12 +11,13 @@ if (!model) throw new Error("Pi 模型目录缺少 deepseek-flash");
 
 // 健康检查只读取模型目录和配置状态，付费联调通过容器内的 smoke 命令执行。
 createServer(async (request, response) => {
-  const match = request.method === "GET" && /^\/thumbnail\/([1-9]\d*)$/.exec(request.url || "");
+  const url = new URL(request.url || "/", "http://agent");
+  const match = request.method === "GET" && /^\/thumbnail\/([1-9]\d*)$/.exec(url.pathname);
   if (match) {
     try {
       const assets = {};
       for (const [name, file] of [["html","index.html"],["js","app.js"],["css","app.css"]]) {
-        const res = await fetch(projectApi + "/v/" + match[1] + "/" + file,{signal:AbortSignal.timeout(10000)});
+        const res = await fetch(projectApi + projectPrefix(url.searchParams.get("project")) + "/v/" + match[1] + "/" + file,{signal:AbortSignal.timeout(10000)});
         if (!res.ok) throw Error("版本产物尚未就绪");
         assets[name] = await res.text();
       }
@@ -43,6 +44,11 @@ createServer(async (request, response) => {
 }).listen(3001, "0.0.0.0");
 
 const projectApi = process.env.PROJECT_API || "http://api:8000";
+function projectPrefix(id) {
+  if (!id || id === "default") return "";
+  if (!/^[0-9a-f]{32}$/.test(id)) throw Error("项目编号无效");
+  return "/p/" + id;
+}
 async function post(path, data) {
   const response = await fetch(projectApi + path, {
     method: "POST",
@@ -64,10 +70,10 @@ async function post(path, data) {
 async function work() {
   for (;;) {
     try {
-      const job = await post("/internal/claim", {});
+      const job = await post("/internal/jobs/run", {});
       if (job) {
         const call = (op, data) =>
-          post("/internal/runs/" + job.id + "/" + op, {
+          post(projectPrefix(job.project) + "/internal/runs/" + job.id + "/" + op, {
             ...data,
             lease: job.lease,
           });
@@ -97,17 +103,19 @@ async function work() {
   }
 }
 void work();
+// 一项任务等待用户澄清时，另一项目仍可执行。项目内的先后顺序由自己的租约与队列维护。
+void work();
 
 // 手动保存也使用同一隔离构建器。与模型轮次分别领取，重启后可继续构建已落库的快照。
 async function buildManualVersions() {
   for (;;) {
     try {
-      const job = await post("/internal/builds/claim", {});
+      const job = await post("/internal/jobs/build", {});
       if (job) {
         let result;
         try { result = await sandbox("build", {files: job.files}); }
         catch (error) { result = {error: String(error.message || error).slice(0,2500)}; }
-        await post("/internal/builds/" + job.version, {token: job.token, ...result});
+        await post(projectPrefix(job.project) + "/internal/builds/" + job.version, {token: job.token, ...result});
         continue;
       }
     } catch (error) { console.warn("手动构建待重试：", error.message); }

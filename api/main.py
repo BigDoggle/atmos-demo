@@ -17,6 +17,7 @@ from fastapi.responses import Response, StreamingResponse
 import work
 import lifecycle
 import versions
+import projects
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -26,16 +27,22 @@ PREVIEW_ORIGIN = os.getenv("PREVIEW_ORIGIN", "http://localhost:18081")
 AGENT_URL = os.getenv("AGENT_URL", "http://agent:3001")
 
 
-def connect():
-    connection = sqlite3.connect(DATABASE, timeout=5)
+def project_path(project):
+    if project == "default":
+        return DATABASE
+    if not projects.ID.fullmatch(project):
+        raise ValueError("项目编号无效")
+    return DATABASE.parent / "projects" / (project + ".sqlite3")
+
+
+def connect(project=None):
+    connection = sqlite3.connect(project_path(project or projects.current.get()), timeout=5)
     connection.row_factory = sqlite3.Row
     return connection
 
 
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    DATABASE.parent.mkdir(parents=True, exist_ok=True)
-    with closing(connect()) as db:
+def initialize_project(project):
+    with closing(connect(project)) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("""CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,13 +51,36 @@ async def lifespan(_app: FastAPI):
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
         )""")
         work.initialize(db)
+        if project == "default":
+            projects.initialize_catalog(db)
         for row in db.execute("SELECT id FROM runs WHERE status='running'").fetchall():
             work.interrupt(db, row[0])
         db.commit()
+
+
+def project_ids():
+    with closing(connect("default")) as db:
+        return [r[0] for r in db.execute("SELECT id FROM projects ORDER BY rowid")]
+
+
+def project_exists(project):
+    with closing(connect("default")) as db:
+        return db.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone() is not None
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    (DATABASE.parent / "projects").mkdir(exist_ok=True)
+    initialize_project("default")
+    for project in project_ids():
+        if project != "default":
+            initialize_project(project)
     yield
 
 
 app = FastAPI(title="Atmos Workbench", lifespan=lifespan, docs_url=None, redoc_url=None)
+app.add_middleware(projects.ProjectScope, exists=project_exists)
 
 
 class NewMessage(BaseModel):
@@ -65,6 +95,93 @@ class NewMessage(BaseModel):
         if not value.strip():
             raise ValueError("请输入内容")
         return value.strip()
+
+
+class Favorite(BaseModel):
+    favorite: bool
+
+
+@app.get("/api/projects")
+def project_catalog():
+    with closing(connect("default")) as hub:
+        published = {r[0] for r in hub.execute("SELECT DISTINCT project FROM project_links WHERE enabled=1")}
+        result = []
+        for entry in hub.execute("SELECT * FROM projects"):
+            with closing(connect(entry["id"])) as db:
+                activity = db.execute("SELECT created_at FROM messages ORDER BY id DESC LIMIT 1").fetchone()
+                result.append({**dict(entry), "favorite":bool(entry["favorite"]), "published":entry["id"] in published,
+                               "updated": activity[0] if activity else entry["created"],
+                               "previewVersion":versions.state(db)["previewVersion"]})
+    return sorted(result, key=lambda row:row["updated"], reverse=True)
+
+
+@app.post("/api/projects")
+def create_project(message: NewMessage, request: Request):
+    workspace_request(request)
+    project = message.operation_id.hex
+    with closing(connect("default")) as hub, hub:
+        hub.execute("BEGIN IMMEDIATE")
+        if not hub.execute("SELECT 1 FROM projects WHERE id=?", (project,)).fetchone():
+            if hub.execute("SELECT 1 FROM project_links WHERE prefix=?", ("p-"+project,)).fetchone():
+                raise HTTPException(409, "项目预览地址已占用")
+            initialize_project(project)
+            subject = re.sub(r"^@(?:%s)\b[\s，,:：]*" % "|".join(work.ROLES), "", message.text, flags=re.I)
+            title = re.split(r"[。！？!?\n]", subject, maxsplit=1)[0].strip() or subject or message.text
+            title = " ".join(title.split())[:32]
+            hub.execute("INSERT INTO projects(id,title) VALUES(?,?)", (project,title))
+        # 首条消息与重试复用同一编号。目录只在首条消息已保存后才对其他设备可见。
+        with closing(connect(project)) as db, db:
+            if db.execute("SELECT 1 FROM clone_origin").fetchone():
+                raise HTTPException(409, "该操作编号已用于克隆项目")
+            work.enqueue(db, str(message.operation_id), message.text, message.team, 0)
+    return {"id": project}
+
+
+class CloneProject(BaseModel):
+    operation_id: UUID
+    title: str = Field(min_length=1, max_length=80)
+
+
+@app.post("/api/versions/{version}/clone")
+def clone_project(version: int, body: CloneProject, request: Request):
+    workspace_request(request)
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(422, "请输入项目名称")
+    target, origin = body.operation_id.hex, projects.current.get()
+    with closing(connect("default")) as hub, hub:
+        hub.execute("BEGIN IMMEDIATE")
+        registered = hub.execute("SELECT 1 FROM projects WHERE id=?", (target,)).fetchone()
+        with closing(connect(origin)) as source:
+            snapshot = source.execute("SELECT id,files,status,js,css,error FROM versions WHERE id=?", (version,)).fetchone()
+        if not snapshot:
+            raise HTTPException(404, "来源版本不存在")
+        if not registered:
+            if hub.execute("SELECT 1 FROM project_links WHERE prefix=?", ("p-"+target,)).fetchone():
+                raise HTTPException(409, "项目预览地址已占用")
+            initialize_project(target)
+        with closing(connect(target)) as db, db:
+            previous = db.execute("SELECT project,version,title FROM clone_origin").fetchone()
+            if previous and tuple(previous) != (origin,version,title):
+                raise HTTPException(409, "该操作编号已用于另一次克隆")
+            if not previous:
+                if registered or db.execute("SELECT 1 FROM messages LIMIT 1").fetchone():
+                    raise HTTPException(409, "该操作编号已用于已有项目")
+                caption = versions.seed_clone(db,snapshot,origin,title)
+                work.log(db,None,"system","version",caption,1)
+        # 快照与来源标记先在同一事务落库。重试可补登记目录，不会覆盖新项目后来的编辑。
+        if not registered:
+            hub.execute("INSERT INTO projects(id,title) VALUES(?,?)", (target,title))
+    return {"id":target}
+
+
+@app.put("/api/projects/{project}/favorite")
+def set_favorite(project: str, body: Favorite, request: Request):
+    workspace_request(request)
+    with closing(connect("default")) as db, db:
+        if not db.execute("UPDATE projects SET favorite=? WHERE id=?", (body.favorite, project)).rowcount:
+            raise HTTPException(404, "项目不存在")
+    return {"favorite":body.favorite}
 
 
 @app.get("/api/health")
@@ -89,7 +206,7 @@ def project():
         db.execute("BEGIN")
         rows = db.execute(f"SELECT {work.PUBLIC} FROM messages ORDER BY id DESC LIMIT 100").fetchall()
         return {"messages": [work.public_message(row) for row in reversed(rows)], "cursor": rows[0]["id"] if rows else 0,
-                "preview": PREVIEW_ORIGIN, "execution": work.state(db)}
+                "preview": PREVIEW_ORIGIN, "artifactOrigin": artifact_origin(), "execution": execution_state(db)}
 
 
 @app.post("/api/messages")
@@ -117,14 +234,14 @@ def recover(run: int, decision: str, request: Request):
             note = "用户停止执行" + (" · " + "、".join(t["role"]+" "+t["label"] for t in tools) if tools else "")
             work.cards.pause_working(db,run,note)
             work.log(db,run,"system","status",note+"，队列已暂停。")
-            return work.state(db)
+            return execution_state(db)
         if decision not in ("resume", "skip") or not db.execute(
             "UPDATE runs SET status=? WHERE id=? AND status IN ('failed','interrupted')",
             ("ready" if decision == "resume" else "stopped", run)).rowcount:
             raise HTTPException(409, "任务状态已变化")
         work.log(db, run, "system", "status", "继续这轮" if decision == "resume" else "已结束这轮")
         work.promote(db)
-        return work.state(db)
+        return execution_state(db)
 
 
 class QueueCommand(BaseModel):
@@ -149,7 +266,7 @@ def update_queue(body: QueueCommand, request: Request):
         db.execute("BEGIN IMMEDIATE")
         lifecycle.once(db,"user:"+str(body.operation_id),data,
                        lambda: lifecycle.control(db,body.action,data,work.log,work.promote,work.route,work.start_run))
-        return work.state(db)
+        return execution_state(db)
 
 
 class SourceEdit(BaseModel):
@@ -189,8 +306,20 @@ TRIAL_ORIGIN = urlsplit(APP_ORIGIN if APP_ORIGIN.startswith("https://") else PRE
 TRIAL_SUFFIX = WORKBENCH_HOST + (f":{TRIAL_ORIGIN.port}" if TRIAL_ORIGIN.port else "")
 
 
+def artifact_origin():
+    project = projects.current.get()
+    return PREVIEW_ORIGIN if project == "default" else f"{TRIAL_ORIGIN.scheme}://p-{project}.{TRIAL_SUFFIX}"
+
+
+def execution_state(db):
+    with closing(connect("default")) as hub:
+        revision = hub.execute("SELECT coalesce(sum(revision),0) FROM project_links WHERE project=?",
+                               (projects.current.get(),)).fetchone()[0]
+    return {**work.state(db), "shareRevision":revision}
+
+
 def trial_list(db):
-    rows = db.execute("SELECT prefix,version,enabled,revision FROM trial_links ORDER BY rowid DESC")
+    rows = db.execute("SELECT prefix,version,enabled,revision FROM project_links WHERE project=? ORDER BY rowid DESC",(projects.current.get(),))
     return {"suffix": TRIAL_SUFFIX, "links": [
         {**dict(row), "enabled": bool(row["enabled"]),
          "url": f"{TRIAL_ORIGIN.scheme}://{row['prefix']}.{TRIAL_SUFFIX}"} for row in rows]}
@@ -198,7 +327,7 @@ def trial_list(db):
 
 @app.get("/api/shares")
 def list_trials():
-    with closing(connect()) as db:
+    with closing(connect("default")) as db:
         return trial_list(db)
 
 
@@ -207,32 +336,36 @@ def create_trial(data: TrialCreate, request: Request):
     workspace_request(request)
     prefix = data.prefix.strip().lower()
     # 留出 ACE 编码前缀，避免浏览器将无效的国际化域名拒绝或显示为另一名称。
-    if not TRIAL_LABEL.fullmatch(prefix) or prefix.startswith("xn--"):
-        raise HTTPException(422, "请使用英文字母、数字或中间的短横线，且不要以 xn-- 开头")
-    with closing(connect()) as db, db:
+    if not TRIAL_LABEL.fullmatch(prefix) or (prefix.startswith("xn--") or projects.PREVIEW_LABEL.fullmatch(prefix)):
+        raise HTTPException(422, "此前缀无效或为系统保留，请换一个名称")
+    with closing(connect("default")) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        existing = db.execute("SELECT version FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+        existing = db.execute("SELECT version,project FROM project_links WHERE prefix=?", (prefix,)).fetchone()
+        if existing and existing["project"] != projects.current.get():
+            raise HTTPException(409, "此前缀已由其他项目使用")
         if existing and existing[0] != data.version:
             raise HTTPException(409, f"此前缀已固定到 V{existing[0]}，请换一个前缀")
         if not existing:
-            if not db.execute("SELECT 1 FROM versions WHERE id=? AND status='built'", (data.version,)).fetchone():
+            with closing(connect()) as source:
+                built = source.execute("SELECT 1 FROM versions WHERE id=? AND status='built'", (data.version,)).fetchone()
+            if not built:
                 raise HTTPException(409, "只能为构建成功的版本开启试玩")
-            db.execute("INSERT INTO trial_links(prefix,version) VALUES(?,?)", (prefix, data.version))
+            db.execute("INSERT INTO project_links(prefix,version,project) VALUES(?,?,?)", (prefix, data.version, projects.current.get()))
         return trial_list(db)
 
 
 @app.patch("/api/shares/{prefix}")
 def change_trial(prefix: str, data: TrialChange, request: Request):
     workspace_request(request)
-    with closing(connect()) as db, db:
+    with closing(connect("default")) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT enabled,revision FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+        row = db.execute("SELECT enabled,revision FROM project_links WHERE prefix=? AND project=?", (prefix, projects.current.get())).fetchone()
         if not row:
             raise HTTPException(404, "试玩链接不存在")
         if bool(row["enabled"]) != data.enabled:
             if row["revision"] != data.revision:
                 raise HTTPException(409, "链接状态已更新，请检查后再试")
-            db.execute("UPDATE trial_links SET enabled=?,revision=revision+1 WHERE prefix=?", (data.enabled, prefix))
+            db.execute("UPDATE project_links SET enabled=?,revision=revision+1 WHERE prefix=?", (data.enabled, prefix))
         return trial_list(db)
 
 
@@ -246,8 +379,11 @@ def trial_prefix(host):
 
 @app.get("/internal/trial-certificate")
 def trial_certificate(domain: str):
-    with closing(connect()) as db:
-        if not db.execute("SELECT 1 FROM trial_links WHERE prefix=?", (trial_prefix(domain),)).fetchone():
+    prefix = trial_prefix(domain)
+    preview = projects.PREVIEW_LABEL.fullmatch(prefix)
+    with closing(connect("default")) as hub:
+        if not ((preview and project_exists(preview[1])) or
+                hub.execute("SELECT 1 FROM project_links WHERE prefix=?", (prefix,)).fetchone()):
             raise HTTPException(404)
     return Response(status_code=204)
 
@@ -361,6 +497,34 @@ def claim():
         return work.claim(db)
 
 
+last_claimed = {}
+
+
+@app.post("/internal/jobs/{kind}")
+def claim_project_job(kind:str):
+    if kind not in ("run","build"):
+        raise HTTPException(404)
+    ids = project_ids()
+    last = last_claimed.get(kind)
+    start = ids.index(last)+1 if last in ids else 0
+    for project in ids[start:] + ids[:start]:
+        with closing(connect(project)) as db:
+            if kind == "run":
+                pending = db.execute("SELECT 1 FROM runs WHERE status='ready' OR (status='running' AND touched<?) LIMIT 1",
+                                     (time.time()-60,)).fetchone()
+            else:
+                pending = db.execute("SELECT 1 FROM manual_builds WHERE until<? LIMIT 1",(time.time(),)).fetchone()
+        if pending:
+            token = projects.current.set(project)
+            try:
+                job = claim() if kind == "run" else claim_build()
+                if job:
+                    last_claimed[kind] = project
+                    return {**job, "project":project}
+            finally:
+                projects.current.reset(token)
+
+
 @app.post("/internal/runs/{run}/{op}")
 def act(run: int, op: str, data: dict):
     with closing(connect()) as db, db:
@@ -388,10 +552,8 @@ def artifact(version: int, asset: str):
 @app.get("/internal/trial/{asset:path}")
 def trial_artifact(asset: str, request: Request):
     prefix = trial_prefix(request.url.hostname or "")
-    with closing(connect()) as db:
-        # 每次请求入口或静态资源都读取同一份开关和固定版本快照。
-        db.execute("BEGIN")
-        row = db.execute("SELECT version,enabled FROM trial_links WHERE prefix=?", (prefix,)).fetchone()
+    with closing(connect("default")) as db:
+        row = db.execute("SELECT project,version,enabled FROM project_links WHERE prefix=?", (prefix,)).fetchone()
         if not row:
             raise HTTPException(404)
         if not row["enabled"]:
@@ -400,7 +562,17 @@ def trial_artifact(asset: str, request: Request):
                             '<title>试玩已停用</title><main><h1>试玩已停用</h1>'
                             '<p>作品发布者已关闭这个链接。</p></main></html>',
                             status_code=410, media_type="text/html", headers={"Cache-Control":"no-store"})
-        return artifact_response(db, row["version"], asset or "index.html", "no-store")
+        with closing(connect(row["project"])) as source:
+            return artifact_response(source, row["version"], asset or "index.html", "no-store")
+
+
+@app.get("/internal/project-preview/v/{version}/{asset}")
+def project_preview(version:int, asset:str, request:Request):
+    match = projects.PREVIEW_LABEL.fullmatch(trial_prefix(request.url.hostname or ""))
+    if not match or not project_exists(match[1]):
+        raise HTTPException(404)
+    with closing(connect(match[1])) as db:
+        return artifact_response(db, version, asset, "public, max-age=31536000, immutable")
 
 
 @app.get("/api/checks/{check}/image")
@@ -427,7 +599,7 @@ def cached_thumbnail(version):
 
 def capture_thumbnail(version):
     try:
-        with urlopen(f"{AGENT_URL}/thumbnail/{version}",timeout=40) as response:
+        with urlopen(f"{AGENT_URL}/thumbnail/{version}?project={projects.current.get()}",timeout=40) as response:
             image = response.read()
     except (OSError, URLError) as error:
         raise HTTPException(503,"预览图暂不可用") from error
@@ -462,7 +634,7 @@ def messages_since(cursor: int):
     with closing(connect()) as db:
         db.execute("BEGIN")
         rows = db.execute(f"SELECT {work.PUBLIC} FROM messages WHERE id>? ORDER BY id LIMIT 100", (cursor,))
-        return [work.public_message(row) for row in rows], work.state(db)
+        return [work.public_message(row) for row in rows], execution_state(db)
 
 
 @app.get("/api/events")

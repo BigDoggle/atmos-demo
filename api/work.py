@@ -167,7 +167,6 @@ def state(db):
         "questions": [q for q in lifecycle.questions(db,run["id"]) if q["answer"] is None] if run else [],
         "activeTools": [dict(r) for r in active_tools],
         "tasks": cards.summaries(db),
-        "shareRevision": db.execute("SELECT coalesce(sum(revision),0) FROM trial_links").fetchone()[0],
         **versions.state(db),
     }
 
