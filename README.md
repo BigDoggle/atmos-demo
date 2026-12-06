@@ -1,8 +1,25 @@
-# AtomsDemo
+<h1 align="center">
+  <a href="https://atomsdemo.bigdoggy.cn/home">
+    <img src="docs/images/atomsdemo-logo.webp" width="440" alt="AtomsDemo">
+  </a>
+</h1>
 
-一个模仿 Atoms 工作台的多 Agent 网站开发 Demo。用自然语言描述你的想法，Agent 团队就能协作构建网站，你可以实时预览、继续修改，并一键发布到自己的子域名。
+<p align="center">
+  一个模仿 Atoms 工作台的多 Agent 网站开发 Demo。<br>
+  用自然语言描述你的想法，Agent 团队就能协作构建网站，你可以实时预览、继续修改，并一键发布到自己的子域名。
+</p>
 
-[在线体验](https://atomsdemo.bigdoggy.cn/home)
+<p align="center">
+  <a href="https://github.com/BigDoggle/atoms-demo/actions/workflows/delivery.yml?query=branch%3Amain"><img alt="main 分支 CI/CD 状态" src="https://img.shields.io/github/actions/workflow/status/BigDoggle/atoms-demo/delivery.yml?branch=main&amp;label=CI%2FCD"></a>
+  <a href="docs/Agent运行配置.md"><img alt="Pi 团队包含 8 个 Agent 角色" src="https://img.shields.io/badge/Pi-8%20Agents-8064bb"></a>
+  <a href="docs/Agent运行配置.md"><img alt="模型服务使用 DeepSeek" src="https://img.shields.io/badge/Model-DeepSeek-406bd4"></a>
+</p>
+
+<p align="center">
+  <strong><a href="https://atomsdemo.bigdoggy.cn/home">在线体验</a></strong> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="docs/工作台设计.md">工作台设计</a>
+</p>
 
 从首页发送第一条需求即可新建项目。例如「做一个阅读打卡网页，能记录今天读了多少页。」看到预览后，继续告诉团队你想改哪里。
 
