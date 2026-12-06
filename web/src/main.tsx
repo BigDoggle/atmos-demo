@@ -1,7 +1,10 @@
 import { projectFetch, currentRoot, projectRoot, projectId } from "./projectPaths";
 import { RecentConversation } from "./RecentConversation";
+import { ComposerHint } from "./ComposerHint";
 import { filePath } from "./uploads";
 import {
+  lazy,
+  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -55,7 +58,6 @@ import {
 } from "./WorkspaceViews";
 import { ConfirmRestore, HistoryPanel, useVersionList, type VersionRow } from "./HistoryPanel";
 import { ProjectGallery, useProjectCatalog } from "./ProjectGallery";
-import { DomainSettings, Overview, PublishPanel } from "./PublishPanel";
 import { usePublication, type Domain } from "./usePublication";
 import { useVersionEditor, type Snapshot } from "./useVersionEditor";
 import { RunQueue } from "./RunQueue";
@@ -78,6 +80,11 @@ import "@fontsource/ibm-plex-sans/latin-400.css";
 import "@fontsource/ibm-plex-sans/latin-500.css";
 import "@fontsource/ibm-plex-sans/latin-600.css";
 import "./style.css";
+
+// 概览和发布菜单按需加载，让首次打开对话沿用轻量的工作台入口。
+const Overview = lazy(()=>import("./PublishPanel").then(m=>({default:m.Overview})));
+const PublishPanel = lazy(()=>import("./PublishPanel").then(m=>({default:m.PublishPanel})));
+const DomainSettings = lazy(()=>import("./PublishPanel").then(m=>({default:m.DomainSettings})));
 
 type View = "preview" | "overview" | "code" | "assets";
 type Popup =
@@ -277,7 +284,7 @@ export function Workbench() {
       if (!(e.target as Element).closest("[data-popup]")) setPopup(null);
     };
     const escape = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !e.defaultPrevented) {
         setPopup(null);
         setNav(false);
       }
@@ -484,6 +491,8 @@ export function Workbench() {
     }
   }
   function composer() {
+    const idleHint = team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法";
+    const queueHint = !home && !!project.execution.active;
     return (
       <form className="composer" onSubmit={send} ref={form}>
         {historical && !home && <div className="viewing-version"><History size={14}/>正在查看版本 {historical.id}
@@ -515,9 +524,7 @@ export function Workbench() {
             maxLength={2000}
             value={project.draft}
             disabled={project.busy}
-            placeholder={
-              !home && project.execution.active ? "按回车加入队列" : team ? "让智能体团队实现你的想法" : "让 Alex 实现你的想法"
-            }
+            placeholder={queueHint ? "按回车加入队列" : idleHint}
             onChange={(e) => {
               project.setDraft(e.target.value);
               if (!(e.nativeEvent as InputEvent).isComposing) filterMentions(e.currentTarget);
@@ -558,6 +565,8 @@ export function Workbench() {
               }
             }}
           />
+          {!queueHint && !project.draft && !project.busy && !composition && (home || !chatHidden) &&
+            <ComposerHint key={idleHint} initial={idleHint}/>}
           {popup === "mentions" && (
             <div className="popover above mention-list" data-popup>
               <strong className="mention-heading">组成员</strong>
@@ -1036,8 +1045,9 @@ export function Workbench() {
                 />}
               </div>
               {view === "overview" && (
-                <Overview store={publication} rows={versionList.rows} close={()=>pick("preview")}
-                  publish={()=>setModal("publish")} manage={manageDomains} inspect={id=>void inspectVersion(id,"preview")}/>
+                <Suspense fallback={<p className="release-empty">正在读取概览…</p>}><Overview store={publication}
+                  rows={versionList.rows} close={()=>pick("preview")} publish={()=>setModal("publish")} manage={manageDomains}
+                  inspect={id=>void inspectVersion(id,"preview")}/></Suspense>
               )}
               {view === "assets" && <AssetsPanel revision={project.items.filter(m=>m.attachments?.length).at(-1)?.id ?? 0} />}
               {view === "code" && <CodePanel theme={theme} editor={editor} historical={historical} />}
@@ -1072,8 +1082,8 @@ export function Workbench() {
                 {copyHint || "复制链接"}
               </button>
             </>
-          ) : modal==="domains" ? <DomainSettings {...releaseProps} initial={domainToEdit}/>
-            : <PublishPanel {...releaseProps} manage={manageDomains}/>}
+          ) : <Suspense fallback={<p>正在读取发布设置…</p>}>{modal==="domains" ? <DomainSettings {...releaseProps} initial={domainToEdit}/>
+            : <PublishPanel {...releaseProps} manage={manageDomains}/>}</Suspense>}
         </Dialog>
       )}
     </main>

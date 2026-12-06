@@ -1,5 +1,6 @@
-import { useState, type FormEvent } from "react";
-import { ChevronDown, Copy, Globe2, Pencil, Plus } from "lucide-react";
+import { useId, useState, type FormEvent } from "react";
+import { Copy, Globe2, Pencil, Plus } from "lucide-react";
+import { WorkbenchSelect } from "./WorkbenchSelect";
 import { Thumbnail, type VersionRow } from "./HistoryPanel";
 import { IconButton } from "./ui";
 import type { Domain, PublicationStore } from "./usePublication";
@@ -43,10 +44,9 @@ export function Overview({store,rows,close,publish,manage,inspect}:{
     <header><h2>线上应用和域名</h2><button className="release-secondary" onClick={close}>关闭</button></header>
     <Feedback store={store}/>
     <div className="release-section"><div><h3>应用状态</h3><p>选择应用上线状态</p></div><div className="release-status">
-      {links.length && data ? <label><Badge online={data.online}/><ChevronDown size={14}/>
-        <select aria-label="应用状态" value={data.online?"on":"off"} disabled={store.busy} onChange={event=>{
-          void store.save("/api/publication/status","PATCH",{online:event.target.value==="on",revision:data.revision});
-        }}><option value="on">在线</option><option value="off">离线</option></select></label>
+      {links.length && data ? <WorkbenchSelect label="应用状态" value={data.online?"on":"off"}
+        badge={<Badge online={data.online}/>} disabled={store.busy} options={[{value:"on",label:"在线"},{value:"off",label:"离线"}]}
+        onChange={value=>void store.save("/api/publication/status","PATCH",{online:value==="on",revision:data.revision})}/>
         : <span>{data?"未发布":"读取中…"}</span>}
     </div></div>
     <div className="release-section"><div><h3>线上应用版本</h3><p>{data && !data.online?"重新上线后展示的版本":"当前用户可见的版本"}</p></div>
@@ -65,11 +65,12 @@ export function Overview({store,rows,close,publish,manage,inspect}:{
 
 function VersionSelect({rows,version,change,listState,retryVersions}:Versions & {version:number;change:(id:number)=>void}) {
   const built=rows.filter(row=>row.status==="built");
-  return <label className="release-field">作品版本
-    <select aria-label="作品版本" value={built.some(row=>row.id===version)?version:0} onChange={event=>change(Number(event.target.value))}>
-      <option value={0} disabled>{listState==="loading"?"正在读取版本…":built.length?"选择可运行版本":"暂无可运行版本"}</option>
-      {built.map(row=><option key={row.id} value={row.id}>V{row.id} · {row.title}</option>)}
-    </select>{listState==="error" && <button type="button" onClick={retryVersions}>重新读取版本</button>}</label>;
+  const id=useId();
+  return <div className="release-field"><label htmlFor={id}>作品版本</label>
+    <WorkbenchSelect id={id} label="作品版本" value={built.some(row=>row.id===version)?String(version):""}
+      placeholder={listState==="loading"?"正在读取版本…":built.length?"选择可运行版本":"暂无可运行版本"}
+      disabled={!built.length} onChange={value=>change(Number(value))} options={built.map(row=>({value:String(row.id),label:"V"+row.id+" · "+row.title}))}/>
+    {listState==="error" && <button type="button" onClick={retryVersions}>重新读取版本</button>}</div>;
 }
 
 function suggestedVersion(rows:VersionRow[],selected:number) {
@@ -132,7 +133,8 @@ export function PublishPanel({manage,...props}:Props & {manage:(link:Domain|null
   return <section className="release-popover"><Feedback store={store}/>
     {!store.data ? <p>正在读取发布设置…</p> : !link ? <DomainForm {...props} link={null} done={()=>setNotice("发布成功")}/>
     : <><div className="release-field-head"><strong>网站 URL</strong><button onClick={()=>manage(null)}>管理 {links.length} 个域名</button></div>
-      {links.length>1 && <select aria-label="选择发布地址" value={link.prefix} onChange={e=>{setDomain(e.target.value);setNotice("");}}>{links.map(item=><option key={item.prefix}>{item.prefix}</option>)}</select>}
+      {links.length>1 && <WorkbenchSelect label="选择发布地址" value={link.prefix}
+        options={links.map(item=>({value:item.prefix,label:item.prefix}))} onChange={value=>{setDomain(value);setNotice("");}}/>}
       <DomainRow link={link} online={store.data.online} edit={()=>manage(link)}/>
       <VersionSelect {...props} version={target} change={setVersion}/>
       <footer><span>已发布 V{link.version}</span><button className="pill primary" disabled={store.busy || !target || target===link.version}

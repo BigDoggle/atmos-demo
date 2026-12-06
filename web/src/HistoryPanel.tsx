@@ -1,6 +1,6 @@
 import { projectFetch, currentRoot } from "./projectPaths";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Shuffle, ImageOff, LoaderCircle, Undo2, UserRound, X } from "lucide-react";
+import { ChevronDown, Shuffle, ImageOff, LoaderCircle, Undo2, UserRound, X } from "lucide-react";
 import { Avatar, Dialog, IconButton, members } from "./ui";
 
 export type VersionRow = {id:number; parent:number; author:string; status:string; approved:number|null; title:string; createdAt:string|null};
@@ -118,7 +118,7 @@ function CloneVersion({row,projectTitle,close,cloneProject}:{
     <form className="clone-form" onSubmit={submit}>
       <p>获取 V{row.id} 的作品，并在新项目中继续编辑。</p>
       <label>项目名称<input value={name} onChange={e=>setName(e.target.value)} maxLength={80} required disabled={busy}/></label>
-      <label>目标工作区<select disabled defaultValue="shared"><option value="shared">共享工作区</option></select></label>
+      <label>目标工作区<span className="fixed-workspace"><select disabled defaultValue="shared"><option value="shared">共享工作区</option></select><ChevronDown aria-hidden="true" size={14}/></span></label>
       {error && <p role="alert">{error}</p>}
       <footer><button type="button" className="pill" onClick={close} disabled={busy}>取消</button>
         <button className="pill primary" disabled={!name.trim() || busy}><Shuffle size={14}/>{busy?"正在克隆…":"克隆"}</button></footer>

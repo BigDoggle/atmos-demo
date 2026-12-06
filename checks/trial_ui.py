@@ -1,11 +1,17 @@
 """验证两个独立浏览器会话的固定版本试玩。公网仅对指定版本及未占用的前缀执行发布和停用。"""
 import argparse
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from playwright.sync_api import expect, sync_playwright
+
+
+def choose(scope, label, option):
+    scope.get_by_role("combobox", name=label, exact=True).click()
+    scope.get_by_role("listbox", name=label).get_by_role("option", name=option, exact=isinstance(option,str)).click()
 
 
 def run(args):
@@ -36,7 +42,7 @@ def run(args):
         if existing:
             desk.get_by_role("button", name=f"管理 {len(existing)} 个域名").click()
             desk.get_by_role("button", name="添加域名").click()
-        desk.get_by_label("作品版本", exact=True).select_option(str(version))
+        choose(desk,"作品版本",re.compile(rf"^V{version} · "))
         desk.get_by_label("子域名前缀").fill(prefix)
         desk.get_by_role("button", name="确认发布").click()
         expect(desk.get_by_role("dialog").locator(f'[data-trial="{prefix}"]')).to_be_visible()
@@ -102,8 +108,8 @@ def run(args):
             desk.get_by_role("button", name="更新", exact=True).click()
             publish = desk.get_by_role("dialog")
             if existing:
-                publish.get_by_label("选择发布地址").select_option(prefix)
-            publish.get_by_label("作品版本").select_option(str(other))
+                choose(publish,"选择发布地址",prefix)
+            choose(publish,"作品版本",re.compile(rf"^V{other} · "))
             publish.get_by_role("button",name="更新发布").click()
             expect(publish).to_contain_text(f"已发布 V{other}")
             publish.get_by_role("button", name="关闭").click()
@@ -121,10 +127,10 @@ def run(args):
             url = rows[0].get_by_role("link").get_attribute("href")
             assert probe.goto(original_url).ok and probe.url.rstrip("/") == url
             if not existing:
-                phone.get_by_label("应用状态",exact=True).select_option("off")
+                choose(phone,"应用状态","离线")
                 expect(rows[0]).to_contain_text("离线",timeout=15000)
                 assert probe.goto(original_url).status == 410
-                desk.get_by_label("应用状态",exact=True).select_option("on")
+                choose(desk,"应用状态","在线")
                 expect(rows[1]).to_contain_text("在线",timeout=15000)
             for tab in visitors:
                 assert tab.goto(url).ok
