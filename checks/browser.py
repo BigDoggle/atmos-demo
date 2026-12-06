@@ -43,9 +43,15 @@ def check(args):
 
         right.get_by_role("button", name="预览", exact=True).click()
         for page in (left, right):
-            frame = page.frame_locator("iframe")
+            # 按钮在 iframe 内可以已经静止，手机上的外层工作区此时仍在滑入。
+            # 先等真实画框到位，再用指针验证作品按钮，避免点击过时的屏幕坐标。
+            preview_frame = page.locator("iframe")
+            expect(preview_frame).to_be_in_viewport(ratio=0.99)
+            preview_frame.element_handle().wait_for_element_state("stable")
+            frame = preview_frame.content_frame
             frame.get_by_role("button", name="增加一次").click()
-            expect(frame.locator("output")).to_have_text("01")
+            device = "手机" if page is right else "桌面"
+            expect(frame.locator("output"), f"{device}预览计数器的首次点击").to_have_text("01")
 
         # 普通连通性检查只读；共享编辑和恢复在独立的版本验收项目里执行。
         toolbar = left.get_by_role("toolbar", name="工作区工具")
